@@ -1,0 +1,38 @@
+# Visual Studio / .NET / C#
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Build Results
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+build/
+dist/
+
+# SQLite databases & temp logs
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# Windows System
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Google Drive Secrets / Credentials
+client_secrets.json
+token.json
+credentials.json
+.env
+
+# IDEs
+.vs/
+.vscode/
+.idea/
