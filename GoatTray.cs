@@ -71,7 +71,7 @@ public class GoatTray : Form
     private Panel _headerPanel;
 
     // Easter Egg State
-    private List<Keys> _konamiSequence = new List<Keys>();
+    private string _secretKeyBuffer = "";
     private int _titleClickCount = 0;
     private DateTime _lastTitleClick = DateTime.MinValue;
     private int _quotaHeaderClicks = 0;
@@ -115,7 +115,6 @@ public class GoatTray : Form
         this.ForeColor = Color.White;
         this.TopMost = true;
         this.KeyPreview = true;
-        this.KeyDown += OnTrayKeyDown;
 
         // Auto-start Menu Item
         _menuAutoStart = new ToolStripMenuItem("🚀 Start on Windows Sign-in");
@@ -397,42 +396,26 @@ public class GoatTray : Form
         this.Deactivate += (s, e) => { HideFlyout(); };
     }
 
-    // Easter Egg 2: Konami Code Handler (Up, Up, Down, Down, Left, Right, Left, Right, B, A)
-    protected override bool ProcessDialogKey(Keys keyData)
+    // Easter Egg 2: VIP Mode Handler (type 'V' 'I' 'P' on keyboard while flyout is open)
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        // Intercept Arrow keys before dialog buttons can swallow them!
         Keys key = keyData & Keys.KeyCode;
-        if (key == Keys.Up || key == Keys.Down || key == Keys.Left || key == Keys.Right)
+        if (key >= Keys.A && key <= Keys.Z)
         {
-            CheckKonamiKey(key);
-        }
-        return base.ProcessDialogKey(keyData);
-    }
-
-    private void OnTrayKeyDown(object sender, KeyEventArgs e)
-    {
-        CheckKonamiKey(e.KeyCode);
-    }
-
-    private void CheckKonamiKey(Keys keyCode)
-    {
-        var target = new Keys[] { Keys.Up, Keys.Up, Keys.Down, Keys.Down, Keys.Left, Keys.Right, Keys.Left, Keys.Right, Keys.B, Keys.A };
-        _konamiSequence.Add(keyCode);
-        if (_konamiSequence.Count > target.Length) _konamiSequence.RemoveAt(0);
-
-        if (_konamiSequence.Count == target.Length)
-        {
-            bool matched = true;
-            for (int i = 0; i < target.Length; i++)
+            _secretKeyBuffer += key.ToString().ToUpperInvariant();
+            if (_secretKeyBuffer.Length > 10)
             {
-                if (_konamiSequence[i] != target[i]) { matched = false; break; }
+                _secretKeyBuffer = _secretKeyBuffer.Substring(_secretKeyBuffer.Length - 10);
             }
-            if (matched)
+
+            if (_secretKeyBuffer.EndsWith("VIP") || _secretKeyBuffer.EndsWith("GOAT"))
             {
-                _konamiSequence.Clear();
+                _secretKeyBuffer = "";
                 TriggerGoldenGoatMode();
+                return true;
             }
         }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     private void TriggerGoldenGoatMode()
@@ -448,8 +431,8 @@ public class GoatTray : Form
         this.BackColor = Color.FromArgb(26, 23, 16);
 
         MessageBox.Show(
-            "🏆 GOLDEN G.O.A.T. MODE UNLOCKED! 🏆\n\nYou entered the legendary Konami Code.\nStatus: Maximum Sync Velocity Active.\nRAM Overhead: Still lighter than OneDrive.",
-            "Goat Drive Supreme Edition",
+            "🏆 GOLDEN G.O.A.T. VIP MODE UNLOCKED! 🏆\n\nYou typed 'VIP' on your keyboard!\nStatus: Maximum Sync Velocity Active.\nRAM Overhead: Still lighter than OneDrive.",
+            "Goat Drive Supreme Gold Edition",
             MessageBoxButtons.OK,
             MessageBoxIcon.Information
         );
@@ -677,13 +660,35 @@ public class GoatTray : Form
 // ========================================================================
 public static class EasterEggs
 {
-    // Synthesizes a real wobbling goat bleat in memory!
+    // Plays custom audio (goat.wav / baah.wav) if present, or synthesizes a wobbling goat bleat!
     public static void PlayGoatBleat()
     {
         ThreadPool.QueueUserWorkItem((s) =>
         {
             try
             {
+                // 1. Check if user provided a custom audio file (.wav)
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string[] customCandidates = new string[]
+                {
+                    Path.Combine(baseDir, "goat.wav"),
+                    Path.Combine(baseDir, "baah.wav"),
+                    Path.Combine(baseDir, "bleat.wav")
+                };
+
+                foreach (var candidate in customCandidates)
+                {
+                    if (File.Exists(candidate))
+                    {
+                        using (var customSp = new System.Media.SoundPlayer(candidate))
+                        {
+                            customSp.PlaySync();
+                        }
+                        return;
+                    }
+                }
+
+                // 2. Fallback: Synthesizes a real wobbling goat bleat in memory!
                 int sampleRate = 8000;
                 double duration = 0.85;
                 int numSamples = (int)(sampleRate * duration);
