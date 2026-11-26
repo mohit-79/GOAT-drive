@@ -45,8 +45,12 @@ public class GoatDaemon
     );
 
     public const uint CF_OPERATION_TYPE_TRANSFER_DATA = 0;
+    public const uint CF_OPERATION_TYPE_TRANSFER_PLACEHOLDERS = 4;
+
     public const uint CF_CALLBACK_TYPE_FETCH_DATA = 0;
     public const uint CF_CALLBACK_TYPE_CANCEL_FETCH_DATA = 2;
+    public const uint CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS = 3;
+    public const uint CF_CALLBACK_TYPE_CANCEL_FETCH_PLACEHOLDERS = 4;
     public const uint CF_CALLBACK_TYPE_NONE = 0xFFFFFFFF;
     public const uint CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC = 2;
 
@@ -191,6 +195,17 @@ public class GoatDaemon
         public long Length;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CF_OP_TRANSFER_PLACEHOLDERS
+    {
+        public uint Flags;
+        public int CompletionStatus;
+        public long PlaceholderTotalCount;
+        public IntPtr PlaceholderArray;
+        public uint PlaceholderCount;
+        public uint EntriesProcessed;
+    }
+
     [StructLayout(LayoutKind.Explicit)]
     public struct CF_OPERATION_PARAMETERS
     {
@@ -199,10 +214,15 @@ public class GoatDaemon
 
         [FieldOffset(8)]
         public CF_OP_TRANSFER_DATA TransferData;
+
+        [FieldOffset(8)]
+        public CF_OP_TRANSFER_PLACEHOLDERS TransferPlaceholders;
     }
 
     private static CF_CALLBACK _fetchDataDelegate;
     private static CF_CALLBACK _cancelFetchDataDelegate;
+    private static CF_CALLBACK _fetchPlaceholdersDelegate;
+    private static CF_CALLBACK _cancelFetchPlaceholdersDelegate;
     private static CF_CONNECTION_KEY _connKey;
 
     public static void Main(string[] args)
@@ -221,7 +241,10 @@ public class GoatDaemon
             Directory.CreateDirectory(syncRoot);
         }
 
-        // 1. Register Sync Root with ALWAYS_FULL policy
+        // Force clean unregister first to ensure updated policies apply
+        CfUnregisterSyncRoot(syncRoot);
+
+        // 1. Register Sync Root with ALWAYS_FULL (3) policy
         var reg = new CF_SYNC_REGISTRATION
         {
             StructSize = (uint)Marshal.SizeOf(typeof(CF_SYNC_REGISTRATION)),
@@ -234,21 +257,25 @@ public class GoatDaemon
         {
             StructSize = (uint)Marshal.SizeOf(typeof(CF_SYNC_POLICIES)),
             Hydration = new CF_HYDRATION_POLICY { Primary = 0, Modifier = 0 }, // PARTIAL, NONE
-            Population = new CF_POPULATION_POLICY { Primary = 2, Modifier = 0 }, // ALWAYS_FULL (Never blocks Explorer)
+            Population = new CF_POPULATION_POLICY { Primary = 3, Modifier = 0 }, // ALWAYS_FULL (Value 3 - never waits on provider)
             InSync = 256
         };
 
         int regHr = CfRegisterSyncRoot(syncRoot, ref reg, ref policies, 0);
         Console.WriteLine("[1] CfRegisterSyncRoot: 0x" + regHr.ToString("X"));
 
-        // 2. Connect Sync Root
+        // 2. Connect Sync Root with full callback handlers
         _fetchDataDelegate = OnFetchData;
         _cancelFetchDataDelegate = OnCancelFetchData;
+        _fetchPlaceholdersDelegate = OnFetchPlaceholders;
+        _cancelFetchPlaceholdersDelegate = OnCancelFetchPlaceholders;
 
         var callbacks = new CF_CALLBACK_REGISTRATION[]
         {
             new CF_CALLBACK_REGISTRATION { Type = CF_CALLBACK_TYPE_FETCH_DATA, Callback = Marshal.GetFunctionPointerForDelegate(_fetchDataDelegate) },
             new CF_CALLBACK_REGISTRATION { Type = CF_CALLBACK_TYPE_CANCEL_FETCH_DATA, Callback = Marshal.GetFunctionPointerForDelegate(_cancelFetchDataDelegate) },
+            new CF_CALLBACK_REGISTRATION { Type = CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS, Callback = Marshal.GetFunctionPointerForDelegate(_fetchPlaceholdersDelegate) },
+            new CF_CALLBACK_REGISTRATION { Type = CF_CALLBACK_TYPE_CANCEL_FETCH_PLACEHOLDERS, Callback = Marshal.GetFunctionPointerForDelegate(_cancelFetchPlaceholdersDelegate) },
             new CF_CALLBACK_REGISTRATION { Type = CF_CALLBACK_TYPE_NONE, Callback = IntPtr.Zero }
         };
 
@@ -379,7 +406,6 @@ public class GoatDaemon
             {
                 return true;
             }
-            // 0x800700B7 is ERROR_ALREADY_EXISTS (already present placeholder)
             uint uHr = (uint)hr;
             uint uRes = (uint)placeholderArray[0].Result;
             if (uHr == 0x800700B7 || uRes == 0x800700B7)
@@ -392,6 +418,47 @@ public class GoatDaemon
         {
             Marshal.FreeHGlobal(idPtr);
         }
+    }
+
+    private static void OnFetchPlaceholders(IntPtr callbackInfoPtr, IntPtr callbackParamsPtr)
+    {
+        try
+        {
+            var info = (CF_CALLBACK_INFO)Marshal.PtrToStructure(callbackInfoPtr, typeof(CF_CALLBACK_INFO));
+            Console.WriteLine("[*] FetchPlaceholders callback for: " + info.NormalizedPath);
+
+            var opInfo = new CF_OPERATION_INFO
+            {
+                StructSize = (uint)Marshal.SizeOf(typeof(CF_OPERATION_INFO)),
+                Type = CF_OPERATION_TYPE_TRANSFER_PLACEHOLDERS,
+                ConnectionKey = info.ConnectionKey,
+                TransferKey = info.TransferKey
+            };
+
+            var opParams = new CF_OPERATION_PARAMETERS
+            {
+                ParamSize = (uint)Marshal.SizeOf(typeof(CF_OPERATION_PARAMETERS)),
+                TransferPlaceholders = new CF_OP_TRANSFER_PLACEHOLDERS
+                {
+                    CompletionStatus = 0, // STATUS_SUCCESS
+                    PlaceholderTotalCount = 0, // No more placeholders to transfer
+                    PlaceholderArray = IntPtr.Zero,
+                    PlaceholderCount = 0,
+                    EntriesProcessed = 0
+                }
+            };
+
+            int hr = CfExecute(ref opInfo, ref opParams);
+            Console.WriteLine("[*] CfExecute TransferPlaceholders answered: 0x" + hr.ToString("X"));
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("Error in OnFetchPlaceholders: " + ex);
+        }
+    }
+
+    private static void OnCancelFetchPlaceholders(IntPtr callbackInfoPtr, IntPtr callbackParamsPtr)
+    {
     }
 
     private static void OnFetchData(IntPtr callbackInfoPtr, IntPtr callbackParamsPtr)
