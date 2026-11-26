@@ -138,39 +138,51 @@ public class GoatDaemon
         public long CreateUsn;
     }
 
+    // Exact 64-bit alignment matching Windows cfapi.h (152 bytes)
     [StructLayout(LayoutKind.Sequential)]
     public struct CF_CALLBACK_INFO
     {
         public uint StructSize;
         public CF_CONNECTION_KEY ConnectionKey;
         public IntPtr CallbackContext;
-        public IntPtr ProcessInfo;
-        public IntPtr CommandKey;
-        public uint Flags;
-        public long FileId;
-        public long FileUsn;
+        public IntPtr VolumeGuidName;
+        public IntPtr VolumeDosName;
+        public uint VolumeSerialNumber;
+        public long SyncRootFileId;
         public IntPtr SyncRootIdentity;
         public uint SyncRootIdentityLength;
+        public long FileId;
+        public long FileSize;
         public IntPtr FileIdentity;
         public uint FileIdentityLength;
-        [MarshalAs(UnmanagedType.LPWStr)]
-        public string NormalizedPath;
+        public IntPtr NormalizedPath;
         public long TransferKey;
         public byte PriorityHint;
         public IntPtr CorrelationVector;
+        public IntPtr ProcessInfo;
+        public long RequestKey;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    public struct CF_CALLBACK_PARAMETERS_FETCH_DATA
+    [StructLayout(LayoutKind.Explicit)]
+    public struct CF_CALLBACK_PARAMETERS
     {
+        [FieldOffset(0)]
         public uint ParamSize;
-        public uint Flags;
+
+        [FieldOffset(8)]
+        public uint FetchDataFlags;
+
+        [FieldOffset(16)]
         public long RequiredFileOffset;
+
+        [FieldOffset(24)]
         public long RequiredLength;
+
+        [FieldOffset(32)]
         public long OptionalFileOffset;
+
+        [FieldOffset(40)]
         public long OptionalLength;
-        public int LastStatus;
-        public long RestartResource;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -366,7 +378,6 @@ public class GoatDaemon
         AppDomain.CurrentDomain.ProcessExit += (s, e) =>
         {
             CfDisconnectSyncRoot(_connKey);
-            resetEvent.Set();
         };
 
         resetEvent.WaitOne();
@@ -425,7 +436,8 @@ public class GoatDaemon
         try
         {
             var info = (CF_CALLBACK_INFO)Marshal.PtrToStructure(callbackInfoPtr, typeof(CF_CALLBACK_INFO));
-            Console.WriteLine("[*] FetchPlaceholders callback for: " + info.NormalizedPath);
+            string path = (info.NormalizedPath != IntPtr.Zero) ? Marshal.PtrToStringUni(info.NormalizedPath) : "";
+            Console.WriteLine("[*] FetchPlaceholders callback for: " + path);
 
             var opInfo = new CF_OPERATION_INFO
             {
@@ -441,7 +453,7 @@ public class GoatDaemon
                 TransferPlaceholders = new CF_OP_TRANSFER_PLACEHOLDERS
                 {
                     CompletionStatus = 0, // STATUS_SUCCESS
-                    PlaceholderTotalCount = 0, // No more placeholders to transfer
+                    PlaceholderTotalCount = 0,
                     PlaceholderArray = IntPtr.Zero,
                     PlaceholderCount = 0,
                     EntriesProcessed = 0
@@ -466,11 +478,13 @@ public class GoatDaemon
         try
         {
             var info = (CF_CALLBACK_INFO)Marshal.PtrToStructure(callbackInfoPtr, typeof(CF_CALLBACK_INFO));
-            var param = (CF_CALLBACK_PARAMETERS_FETCH_DATA)Marshal.PtrToStructure(callbackParamsPtr, typeof(CF_CALLBACK_PARAMETERS_FETCH_DATA));
+            var param = (CF_CALLBACK_PARAMETERS)Marshal.PtrToStructure(callbackParamsPtr, typeof(CF_CALLBACK_PARAMETERS));
 
-            Console.WriteLine("[*] Hydration requested: " + info.NormalizedPath);
+            string path = (info.NormalizedPath != IntPtr.Zero) ? Marshal.PtrToStringUni(info.NormalizedPath) : "";
+            Console.WriteLine("[*] Hydration requested: " + path + " (Offset: " + param.RequiredFileOffset + ", Length: " + param.RequiredLength + ")");
 
             long length = param.RequiredLength;
+            if (length <= 0) length = 4096;
             IntPtr buffer = Marshal.AllocHGlobal((int)length);
             byte[] zeroBytes = new byte[length];
             Marshal.Copy(zeroBytes, 0, buffer, (int)length);
