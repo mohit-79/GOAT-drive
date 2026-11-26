@@ -10,31 +10,38 @@ import cfapi
 
 SYNC_ROOT = os.path.join(os.path.expanduser("~"), "Goat Drive")
 
+def sanitize_filename(name):
+    """Replace characters that are illegal in Windows filenames."""
+    for ch in '<>:"/\\|?*':
+        name = name.replace(ch, '_')
+    return name.strip()
+
 def sync_cloud_tree_to_local(nodes):
     """
     Given a list of node dictionaries, generates local directories and 0-byte placeholders.
     """
-    # 1. Register Sync Root if needed
     cfapi.register_sync_root(SYNC_ROOT)
 
-    # 2. Connect to the Sync Root to activate the Cloud Filter communication port
     conn_key = cfapi.connect_sync_root(SYNC_ROOT)
     if not conn_key:
         print("[-] Could not connect to Cloud Filter sync root.")
         return False
 
     try:
-        print(f"\n[+] Activating metadata tree into: {SYNC_ROOT}")
+        print(f"\n[+] Hydrating full metadata tree into: {SYNC_ROOT}")
         dirs_created = 0
         files_created = 0
+        files_failed = 0
 
-        # Sort so parent directories come before child directories
-        sorted_nodes = sorted(nodes, key=lambda x: (not x["is_directory"], x["relative_path"]))
+        sorted_nodes = sorted(nodes, key=lambda x: (not x["is_directory"], len(x["relative_path"])))
 
-        # 1. Create directories first
+        # 1. Create all directories
         for n in sorted_nodes:
             if n["is_directory"]:
-                full_dir = os.path.join(SYNC_ROOT, n["relative_path"])
+                # Sanitize path parts
+                parts = [sanitize_filename(p) for p in n["relative_path"].split(os.sep)]
+                clean_rel_path = os.sep.join(parts)
+                full_dir = os.path.join(SYNC_ROOT, clean_rel_path)
                 os.makedirs(full_dir, exist_ok=True)
                 database.upsert_node(
                     id=n["id"],
@@ -44,20 +51,21 @@ def sync_cloud_tree_to_local(nodes):
                     parent_id=n.get("parent_id", ""),
                     modified_time=n.get("modified_time", ""),
                     md5_checksum="",
-                    relative_path=n["relative_path"],
+                    relative_path=clean_rel_path,
                     is_directory=1,
                     sync_state="cloud_only"
                 )
                 dirs_created += 1
 
-        # 2. Create 0-byte virtual placeholders for files
+        # 2. Create 0-byte virtual placeholders for all files
         for n in sorted_nodes:
             if not n["is_directory"]:
-                rel_path = n["relative_path"]
+                parts = [sanitize_filename(p) for p in n["relative_path"].split(os.sep)]
+                clean_rel_path = os.sep.join(parts)
                 file_size = int(n.get("size", 0))
                 node_id = n["id"]
 
-                full_path = os.path.join(SYNC_ROOT, rel_path)
+                full_path = os.path.join(SYNC_ROOT, clean_rel_path)
                 parent_dir = os.path.dirname(full_path)
                 filename = os.path.basename(full_path)
 
@@ -79,51 +87,26 @@ def sync_cloud_tree_to_local(nodes):
                     parent_id=n.get("parent_id", ""),
                     modified_time=n.get("modified_time", ""),
                     md5_checksum=n.get("md5_checksum", ""),
-                    relative_path=rel_path,
+                    relative_path=clean_rel_path,
                     is_directory=0,
                     sync_state="cloud_only"
                 )
                 if success:
                     files_created += 1
+                else:
+                    files_failed += 1
 
         print(f"\n[SUCCESS] Cloud Metadata Ingestion Complete!")
         print(f"  • Directories created: {dirs_created}")
         print(f"  • Virtual 0-byte placeholders created: {files_created}")
+        print(f"  • Files failed: {files_failed}")
         print(f"  • Local disk space allocated: 0 KB")
         return True
 
     finally:
         cfapi.disconnect_sync_root(conn_key)
 
-def generate_sample_drive_tree():
-    """
-    Generates a realistic Google Drive sample hierarchy with nested folders,
-    multi-megabyte and gigabyte sizes to demonstrate 0-byte instant population.
-    """
-    return [
-        {"id": "folder_docs", "name": "Work Documents", "is_directory": 1, "relative_path": "Work Documents"},
-        {"id": "folder_media", "name": "Media Assets", "is_directory": 1, "relative_path": "Media Assets"},
-        {"id": "folder_footage", "name": "4K Footage", "is_directory": 1, "relative_path": os.path.join("Media Assets", "4K Footage")},
-        {"id": "folder_personal", "name": "Personal Archive", "is_directory": 1, "relative_path": "Personal Archive"},
-
-        {"id": "file_annual_report", "name": "Q4_Financial_Report_2026.xlsx", "size": 15 * 1024 * 1024, "is_directory": 0, "relative_path": "Q4_Financial_Report_2026.xlsx"},
-        {"id": "file_roadmap", "name": "Product_Roadmap_Master.pdf", "size": 48 * 1024 * 1024, "is_directory": 0, "relative_path": "Product_Roadmap_Master.pdf"},
-
-        {"id": "file_pitch", "name": "Investor_Pitch_Deck.pptx", "size": 180 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Work Documents", "Investor_Pitch_Deck.pptx")},
-        {"id": "file_contracts", "name": "Master_Services_Agreement.docx", "size": 4 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Work Documents", "Master_Services_Agreement.docx")},
-
-        {"id": "file_hero_img", "name": "Hero_Banner_RAW.psd", "size": 350 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Media Assets", "Hero_Banner_RAW.psd")},
-        {"id": "file_logo_pkg", "name": "Branding_Assets_Full.zip", "size": 120 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Media Assets", "Branding_Assets_Full.zip")},
-
-        {"id": "file_b_roll", "name": "Drone_Flight_4K_Reel.mp4", "size": 1500 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Media Assets", "4K Footage", "Drone_Flight_4K_Reel.mp4")},
-
-        {"id": "file_backup", "name": "Tax_Records_Archive.zip", "size": 75 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Personal Archive", "Tax_Records_Archive.zip")},
-    ]
-
 def live_google_drive_sync(credentials_file="credentials.json"):
-    """
-    Connects to real Google Drive API via OAuth2 and ingests all user files.
-    """
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
     from googleapiclient.discovery import build
@@ -133,7 +116,6 @@ def live_google_drive_sync(credentials_file="credentials.json"):
     creds = None
     token_path = os.path.join(os.path.dirname(__file__), "token.json")
 
-    # Check for credentials.json or credentials.json.json
     if not os.path.exists(credentials_file):
         alt_path = credentials_file + ".json"
         if os.path.exists(alt_path):
@@ -147,19 +129,14 @@ def live_google_drive_sync(credentials_file="credentials.json"):
         else:
             if not os.path.exists(credentials_file):
                 print(f"[!] Neither {credentials_file} nor {credentials_file}.json was found.")
-                print("[!] Please download your OAuth client credentials and save them as credentials.json")
                 return False
-            print(f"[+] Found OAuth configuration: {credentials_file}")
-            print("[*] Opening your web browser for Google Account authentication...")
-            print("[*] Please approve access in your browser to sync your Google Drive.")
             flow = InstalledAppFlow.from_client_secrets_file(credentials_file, SCOPES)
             creds = flow.run_local_server(port=0)
         with open(token_path, 'w') as token:
             token.write(creds.to_json())
 
     service = build('drive', 'v3', credentials=creds)
-    print("\n[+] Authentication successful! Connected to Google Drive API v3.")
-    print("[*] Fetching file hierarchy from Google Drive...")
+    print("\n[+] Connected to Google Drive API v3. Ingesting remote files...")
 
     query = "trashed = false"
     fields = "nextPageToken, files(id, name, mimeType, size, parents, modifiedTime, md5Checksum)"
@@ -174,7 +151,7 @@ def live_google_drive_sync(credentials_file="credentials.json"):
         if not page_token:
             break
 
-    print(f"[+] Found {len(all_files)} total items in Google Drive.")
+    print(f"[+] Retrieved {len(all_files)} total items from Google Drive.")
 
     folder_map = {f['id']: f['name'] for f in all_files if f['mimeType'] == 'application/vnd.google-apps.folder'}
     parent_map = {f['id']: f['parents'][0] if f.get('parents') else None for f in all_files}
@@ -211,20 +188,4 @@ def live_google_drive_sync(credentials_file="credentials.json"):
     return sync_cloud_tree_to_local(processed_nodes)
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "--live":
-        cred_path = sys.argv[2] if len(sys.argv) > 2 else "credentials.json"
-        success = live_google_drive_sync(cred_path)
-        if not success:
-            nodes = generate_sample_drive_tree()
-            sync_cloud_tree_to_local(nodes)
-    else:
-        # Default behavior: if credentials.json exists, prompt or use sample
-        if os.path.exists("credentials.json") or os.path.exists("credentials.json.json"):
-            print("[+] Found credentials.json. Running live Google Drive sync...")
-            success = live_google_drive_sync("credentials.json")
-            if not success:
-                nodes = generate_sample_drive_tree()
-                sync_cloud_tree_to_local(nodes)
-        else:
-            nodes = generate_sample_drive_tree()
-            sync_cloud_tree_to_local(nodes)
+    live_google_drive_sync("credentials.json")
