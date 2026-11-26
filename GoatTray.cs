@@ -9,12 +9,56 @@ using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
+
+public static class AutoStartHelper
+{
+    private const string RUN_KEY = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string APP_NAME = "GoatDrive";
+
+    public static bool IsEnabled()
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(RUN_KEY, false))
+            {
+                if (key == null) return false;
+                object val = key.GetValue(APP_NAME);
+                return val != null;
+            }
+        }
+        catch { return false; }
+    }
+
+    public static void SetEnabled(bool enable)
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(RUN_KEY, true))
+            {
+                if (key == null) return;
+                if (enable)
+                {
+                    string exePath = Application.ExecutablePath;
+                    key.SetValue(APP_NAME, "\"" + exePath + "\"");
+                }
+                else
+                {
+                    key.DeleteValue(APP_NAME, false);
+                }
+            }
+        }
+        catch {}
+    }
+}
 
 public class GoatTray : Form
 {
     private bool _allowVisible = false;
     private NotifyIcon _trayIcon;
     private ContextMenuStrip _trayMenu;
+    private ToolStripMenuItem _menuAutoStart;
+    private CheckBox _chkAutoStart;
     private string _syncRoot;
     private System.Windows.Forms.Timer _pollTimer;
 
@@ -52,10 +96,23 @@ public class GoatTray : Form
         this.FormBorderStyle = FormBorderStyle.None;
         this.StartPosition = FormStartPosition.Manual;
         this.ShowInTaskbar = false;
-        this.Size = new Size(360, 460);
+        this.Size = new Size(360, 480);
         this.BackColor = Color.FromArgb(32, 33, 36);
         this.ForeColor = Color.White;
         this.TopMost = true;
+
+        // Auto-start Menu Item
+        _menuAutoStart = new ToolStripMenuItem("🚀 Start on Windows Sign-in");
+        _menuAutoStart.CheckOnClick = true;
+        _menuAutoStart.Checked = AutoStartHelper.IsEnabled();
+        _menuAutoStart.CheckedChanged += (s, e) =>
+        {
+            AutoStartHelper.SetEnabled(_menuAutoStart.Checked);
+            if (_chkAutoStart != null && _chkAutoStart.Checked != _menuAutoStart.Checked)
+            {
+                _chkAutoStart.Checked = _menuAutoStart.Checked;
+            }
+        };
 
         // Tray Menu
         _trayMenu = new ContextMenuStrip();
@@ -68,6 +125,8 @@ public class GoatTray : Form
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add("⚙️ Choose Folders to Sync...", null, (s, e) => ShowFolderSyncDialog());
         _trayMenu.Items.Add("📊 Account & Storage Quota", null, (s, e) => ToggleFlyout());
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add(_menuAutoStart);
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add("❌ Exit Goat Drive", null, (s, e) => ExitApplication());
 
@@ -188,7 +247,7 @@ public class GoatTray : Form
         this.Controls.Add(quotaCard);
 
         // 4. Action Buttons
-        var btnOpenFolder = CreateButton("📁 Open Folder", new Point(15, 272), new Size(160, 40), Color.FromArgb(55, 58, 62));
+        var btnOpenFolder = CreateButton("📁 Open Folder", new Point(15, 270), new Size(160, 38), Color.FromArgb(55, 58, 62));
         btnOpenFolder.Click += (s, e) =>
         {
             HideFlyout();
@@ -196,7 +255,7 @@ public class GoatTray : Form
         };
         this.Controls.Add(btnOpenFolder);
 
-        var btnOpenWeb = CreateButton("🌐 Web View", new Point(185, 272), new Size(160, 40), Color.FromArgb(55, 58, 62));
+        var btnOpenWeb = CreateButton("🌐 Web View", new Point(185, 270), new Size(160, 38), Color.FromArgb(55, 58, 62));
         btnOpenWeb.Click += (s, e) =>
         {
             HideFlyout();
@@ -205,7 +264,7 @@ public class GoatTray : Form
         this.Controls.Add(btnOpenWeb);
 
         // 5. Choose Folders to Sync Button (Full Width, Accent)
-        var btnChooseFolders = CreateButton("⚙️ Choose Folders to Sync...", new Point(15, 322), new Size(330, 42), Color.FromArgb(26, 115, 232));
+        var btnChooseFolders = CreateButton("⚙️ Choose Folders to Sync...", new Point(15, 316), new Size(330, 40), Color.FromArgb(26, 115, 232));
         btnChooseFolders.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
         btnChooseFolders.Click += (s, e) =>
         {
@@ -214,11 +273,33 @@ public class GoatTray : Form
         };
         this.Controls.Add(btnChooseFolders);
 
-        var btnRefresh = CreateButton("🔄 Refresh Quota", new Point(15, 374), new Size(160, 36), Color.FromArgb(42, 45, 48));
+        // 6. Auto-start Checkbox in Flyout
+        _chkAutoStart = new CheckBox
+        {
+            Text = "🚀 Start Goat Drive automatically on Windows sign-in",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            ForeColor = Color.FromArgb(220, 225, 230),
+            Location = new Point(18, 366),
+            Size = new Size(325, 24),
+            Checked = AutoStartHelper.IsEnabled(),
+            Cursor = Cursors.Hand
+        };
+        _chkAutoStart.CheckedChanged += (s, e) =>
+        {
+            AutoStartHelper.SetEnabled(_chkAutoStart.Checked);
+            if (_menuAutoStart != null && _menuAutoStart.Checked != _chkAutoStart.Checked)
+            {
+                _menuAutoStart.Checked = _chkAutoStart.Checked;
+            }
+        };
+        this.Controls.Add(_chkAutoStart);
+
+        // 7. Refresh & Close Buttons
+        var btnRefresh = CreateButton("🔄 Refresh Quota", new Point(15, 402), new Size(160, 36), Color.FromArgb(42, 45, 48));
         btnRefresh.Click += (s, e) => LoadAccountInfoAsync();
         this.Controls.Add(btnRefresh);
 
-        var btnClose = CreateButton("Close", new Point(185, 374), new Size(160, 36), Color.FromArgb(42, 45, 48));
+        var btnClose = CreateButton("Close", new Point(185, 402), new Size(160, 36), Color.FromArgb(42, 45, 48));
         btnClose.Click += (s, e) => HideFlyout();
         this.Controls.Add(btnClose);
 
@@ -257,6 +338,11 @@ public class GoatTray : Form
 
     public void ShowFlyout()
     {
+        // Sync autostart state before showing
+        bool isAuto = AutoStartHelper.IsEnabled();
+        if (_chkAutoStart != null) _chkAutoStart.Checked = isAuto;
+        if (_menuAutoStart != null) _menuAutoStart.Checked = isAuto;
+
         var workingArea = Screen.PrimaryScreen.WorkingArea;
         this.Location = new Point(workingArea.Right - this.Width - 16, workingArea.Bottom - this.Height - 16);
         _allowVisible = true;
@@ -286,6 +372,10 @@ public class GoatTray : Form
         using (var dlg = new FolderSyncForm())
         {
             dlg.ShowDialog();
+            // Refresh auto-start checkbox state
+            bool isAuto = AutoStartHelper.IsEnabled();
+            if (_chkAutoStart != null) _chkAutoStart.Checked = isAuto;
+            if (_menuAutoStart != null) _menuAutoStart.Checked = isAuto;
         }
     }
 
@@ -452,6 +542,7 @@ public class FolderSyncForm : Form
     private CheckBox _chkDesktop;
     private CheckBox _chkDocuments;
     private CheckBox _chkPictures;
+    private CheckBox _chkAutoStart;
     private ListBox _lstCustomFolders;
     private string _settingsPath;
 
@@ -464,8 +555,8 @@ public class FolderSyncForm : Form
 
     private void InitializeComponent()
     {
-        this.Text = "Goat Drive - Choose Folders to Sync";
-        this.Size = new Size(520, 560);
+        this.Text = "Goat Drive - Choose Folders to Sync & Settings";
+        this.Size = new Size(520, 600);
         this.FormBorderStyle = FormBorderStyle.FixedDialog;
         this.MaximizeBox = false;
         this.MinimizeBox = false;
@@ -558,8 +649,8 @@ public class FolderSyncForm : Form
         // 3. Custom Folders Card
         var pnlCustom = new Panel
         {
-            Location = new Point(20, 240),
-            Size = new Size(465, 205),
+            Location = new Point(20, 238),
+            Size = new Size(465, 185),
             BackColor = Color.FromArgb(45, 47, 50)
         };
 
@@ -575,8 +666,8 @@ public class FolderSyncForm : Form
 
         _lstCustomFolders = new ListBox
         {
-            Location = new Point(15, 35),
-            Size = new Size(435, 115),
+            Location = new Point(15, 34),
+            Size = new Size(435, 105),
             BackColor = Color.FromArgb(32, 33, 36),
             ForeColor = Color.White,
             BorderStyle = BorderStyle.FixedSingle,
@@ -587,8 +678,8 @@ public class FolderSyncForm : Form
         var btnAddFolder = new Button
         {
             Text = "➕ Add Folder...",
-            Location = new Point(15, 160),
-            Size = new Size(130, 32),
+            Location = new Point(15, 146),
+            Size = new Size(130, 30),
             BackColor = Color.FromArgb(60, 64, 67),
             ForeColor = Color.White,
             FlatStyle = FlatStyle.Flat,
@@ -602,8 +693,8 @@ public class FolderSyncForm : Form
         var btnRemoveFolder = new Button
         {
             Text = "➖ Remove",
-            Location = new Point(155, 160),
-            Size = new Size(110, 32),
+            Location = new Point(155, 146),
+            Size = new Size(110, 30),
             BackColor = Color.FromArgb(60, 64, 67),
             ForeColor = Color.White,
             FlatStyle = FlatStyle.Flat,
@@ -616,11 +707,32 @@ public class FolderSyncForm : Form
 
         this.Controls.Add(pnlCustom);
 
-        // 4. Bottom Controls (Save & Cancel)
+        // 4. General Settings (Auto-start)
+        var pnlGeneral = new Panel
+        {
+            Location = new Point(20, 435),
+            Size = new Size(465, 52),
+            BackColor = Color.FromArgb(45, 47, 50)
+        };
+
+        _chkAutoStart = new CheckBox
+        {
+            Text = "🚀 Start Goat Drive automatically when I sign in to Windows",
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+            ForeColor = Color.White,
+            AutoSize = true,
+            Location = new Point(18, 14),
+            Checked = AutoStartHelper.IsEnabled(),
+            Cursor = Cursors.Hand
+        };
+        pnlGeneral.Controls.Add(_chkAutoStart);
+        this.Controls.Add(pnlGeneral);
+
+        // 5. Bottom Controls (Save & Cancel)
         var btnSave = new Button
         {
-            Text = "💾 Save & Sync Now",
-            Location = new Point(230, 465),
+            Text = "💾 Save & Apply",
+            Location = new Point(230, 505),
             Size = new Size(150, 38),
             BackColor = Color.FromArgb(26, 115, 232),
             ForeColor = Color.White,
@@ -635,7 +747,7 @@ public class FolderSyncForm : Form
         var btnCancel = new Button
         {
             Text = "Cancel",
-            Location = new Point(390, 465),
+            Location = new Point(390, 505),
             Size = new Size(95, 38),
             BackColor = Color.FromArgb(50, 52, 55),
             ForeColor = Color.White,
@@ -724,8 +836,11 @@ public class FolderSyncForm : Form
 
             File.WriteAllText(_settingsPath, sb.ToString(), Encoding.UTF8);
 
+            // Apply auto-start preference
+            AutoStartHelper.SetEnabled(_chkAutoStart.Checked);
+
             MessageBox.Show(
-                "Synced folders updated!\nGoat Drive will automatically keep your selected folders continuously synced with Google Drive in the background.",
+                "Settings updated successfully!\n\n• Synced folders: Saved\n• Auto-start with Windows: " + (_chkAutoStart.Checked ? "ENABLED" : "DISABLED"),
                 "Goat Drive",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information
