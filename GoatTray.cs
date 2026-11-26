@@ -91,11 +91,17 @@ public class GoatTray : Form
 
         InitializeComponent();
         EnsureDaemonRunning();
+        UpdateEngineStatusUi();
         LoadAccountInfoAsync();
 
         _pollTimer = new System.Windows.Forms.Timer();
-        _pollTimer.Interval = 45000;
-        _pollTimer.Tick += (s, e) => LoadAccountInfoAsync();
+        _pollTimer.Interval = 10000;
+        _pollTimer.Tick += (s, e) =>
+        {
+            EnsureDaemonRunning();
+            UpdateEngineStatusUi();
+            LoadAccountInfoAsync();
+        };
         _pollTimer.Start();
     }
 
@@ -141,6 +147,7 @@ public class GoatTray : Form
         _trayMenu.Items.Add("⚙️ Choose Folders to Sync...", null, (s, e) => ShowFolderSyncDialog());
         _trayMenu.Items.Add("📥 Restore Folders from Cloud...", null, (s, e) => ShowCloudRestoreDialog());
         _trayMenu.Items.Add("📊 Account & Storage Quota", null, (s, e) => ToggleFlyout());
+        _trayMenu.Items.Add("⚡ Restart Sync Engine (GoatDaemon)", null, (s, e) => RestartDaemon());
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add("🐑 Compare with OneDrive...", null, (s, e) => EasterEggs.ShowOneDriveRoast());
         _trayMenu.Items.Add(new ToolStripSeparator());
@@ -231,7 +238,18 @@ public class GoatTray : Form
             Location = new Point(18, 38),
             Cursor = Cursors.Hand
         };
-        _lblStatus.Click += (s, e) => EasterEggs.ShowOneDriveRoast();
+        _lblStatus.Click += (s, e) =>
+        {
+            if (Process.GetProcessesByName("GoatDaemon").Length == 0)
+            {
+                EnsureDaemonRunning();
+                UpdateEngineStatusUi();
+            }
+            else
+            {
+                EasterEggs.ShowOneDriveRoast();
+            }
+        };
 
         _headerPanel.Controls.Add(_lblTitle);
         _headerPanel.Controls.Add(_lblStatus);
@@ -531,6 +549,52 @@ public class GoatTray : Form
         using (var dlg = new CloudRestoreForm())
         {
             dlg.ShowDialog();
+        }
+    }
+
+    private void UpdateEngineStatusUi()
+    {
+        try
+        {
+            if (this.IsDisposed) return;
+            bool isDaemonRunning = Process.GetProcessesByName("GoatDaemon").Length > 0;
+            MethodInvoker inv = delegate
+            {
+                if (isDaemonRunning)
+                {
+                    if (_lblStatus.Text.StartsWith("⚠"))
+                    {
+                        _lblStatus.Text = "● Synced with Google Drive";
+                        _lblStatus.ForeColor = Color.FromArgb(52, 168, 83);
+                    }
+                }
+                else
+                {
+                    _lblStatus.Text = "⚠ Engine Offline - Click to Start";
+                    _lblStatus.ForeColor = Color.FromArgb(251, 188, 4);
+                }
+            };
+            if (this.InvokeRequired) this.BeginInvoke(inv); else inv();
+        }
+        catch {}
+    }
+
+    private void RestartDaemon()
+    {
+        try
+        {
+            foreach (var p in Process.GetProcessesByName("GoatDaemon"))
+            {
+                try { p.Kill(); } catch {}
+            }
+            Thread.Sleep(500);
+            EnsureDaemonRunning();
+            UpdateEngineStatusUi();
+            MessageBox.Show("Goat Drive sync engine (GoatDaemon) has been restarted and is active!", "Goat Drive", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Error restarting GoatDaemon: " + ex.Message, "Goat Drive", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 

@@ -178,7 +178,9 @@ public class GoatDaemon
         public IntPtr VolumeDosName;
         public uint VolumeSerialNumber;
         public long SyncRootFileId;
-        public IntPtr FileId;
+        public IntPtr SyncRootIdentity;
+        public uint SyncRootIdentityLength;
+        public long FileId;
         public long FileSize;
         public IntPtr FileIdentity;
         public uint FileIdentityLength;
@@ -911,22 +913,51 @@ public class GoatDaemon
                 fileId = Encoding.UTF8.GetString(idBytes);
             }
 
+            // Fallback: look up in _fileIdMap if FileIdentity was empty
+            if (string.IsNullOrEmpty(fileId) && !string.IsNullOrEmpty(path))
+            {
+                string cleanPath = path.TrimStart('\\', '/');
+                if (_fileIdMap.ContainsKey(cleanPath))
+                {
+                    fileId = _fileIdMap[cleanPath];
+                }
+            }
+
             Console.WriteLine("            Downloading from Google Drive API (FileId: " + fileId + ")...");
             var sw = System.Diagnostics.Stopwatch.StartNew();
             byte[] fileBytes = _gdriveClient.DownloadFile(fileId);
             sw.Stop();
 
-            if (fileBytes == null || fileBytes.Length == 0)
+            if (fileBytes == null)
             {
                 Console.WriteLine("[-] FAILED: Could not download bytes from Google Drive.");
+                var failOpInfo = new CF_OPERATION_INFO
+                {
+                    StructSize = (uint)Marshal.SizeOf(typeof(CF_OPERATION_INFO)),
+                    Type = CF_OPERATION_TYPE_TRANSFER_DATA,
+                    ConnectionKey = info.ConnectionKey,
+                    TransferKey = info.TransferKey
+                };
+                var failParams = new CF_OPERATION_PARAMETERS
+                {
+                    ParamSize = (uint)Marshal.SizeOf(typeof(CF_OPERATION_PARAMETERS)),
+                    TransferData = new CF_OP_TRANSFER_DATA
+                    {
+                        CompletionStatus = unchecked((int)0xC0000001), // STATUS_UNSUCCESSFUL
+                        Buffer = IntPtr.Zero,
+                        Offset = 0,
+                        Length = 0
+                    }
+                };
+                CfExecute(ref failOpInfo, ref failParams);
                 return;
             }
 
             Console.WriteLine("            Downloaded " + fileBytes.Length + " bytes in " + sw.ElapsedMilliseconds + " ms!");
 
             long totalLen = fileBytes.Length;
-            IntPtr buffer = Marshal.AllocHGlobal((int)totalLen);
-            Marshal.Copy(fileBytes, 0, buffer, (int)totalLen);
+            IntPtr buffer = (totalLen > 0) ? Marshal.AllocHGlobal((int)totalLen) : IntPtr.Zero;
+            if (totalLen > 0) Marshal.Copy(fileBytes, 0, buffer, (int)totalLen);
 
             var opInfo = new CF_OPERATION_INFO
             {
@@ -949,7 +980,7 @@ public class GoatDaemon
             };
 
             int hr = CfExecute(ref opInfo, ref opParams);
-            Marshal.FreeHGlobal(buffer);
+            if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
 
             Console.WriteLine("[SUCCESS] File hydrated into Windows filesystem! (hr: 0x" + hr.ToString("X") + ")\n");
         }
