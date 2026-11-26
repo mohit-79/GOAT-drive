@@ -18,7 +18,7 @@ public class GoatDaemon
         uint registerFlags
     );
 
-    [DllImport("cldapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DllImport("cldapi.dll", ExactSpelling = true)]
     public static extern int CfUnregisterSyncRoot(string syncRootPath);
 
     [DllImport("cldapi.dll", ExactSpelling = true)]
@@ -178,9 +178,7 @@ public class GoatDaemon
         public IntPtr VolumeDosName;
         public uint VolumeSerialNumber;
         public long SyncRootFileId;
-        public IntPtr SyncRootIdentity;
-        public uint SyncRootIdentityLength;
-        public long FileId;
+        public IntPtr FileId;
         public long FileSize;
         public IntPtr FileIdentity;
         public uint FileIdentityLength;
@@ -358,7 +356,6 @@ public class GoatDaemon
                     var httpResp = wex.Response as HttpWebResponse;
                     if (httpResp != null && (int)httpResp.StatusCode == 403)
                     {
-                        // Fallback: Export Google Doc / Sheet as PDF
                         string exportUrl = "https://www.googleapis.com/drive/v3/files/" + fileId + "/export?mimeType=application/pdf";
                         var exportReq = (HttpWebRequest)WebRequest.Create(exportUrl);
                         exportReq.Method = "GET";
@@ -411,7 +408,6 @@ public class GoatDaemon
                 var httpResp = wex.Response as HttpWebResponse;
                 if (httpResp != null && (int)httpResp.StatusCode == 403)
                 {
-                    // Insufficient permissions for shared parent
                     return "FORBIDDEN_PARENT";
                 }
                 return "";
@@ -448,6 +444,8 @@ public class GoatDaemon
                     uploadUri = resp.Headers["Location"];
                 }
 
+                if (string.IsNullOrEmpty(uploadUri)) return "";
+
                 var putReq = (HttpWebRequest)WebRequest.Create(uploadUri);
                 putReq.Method = "PUT";
                 putReq.ContentLength = fileData.Length;
@@ -477,6 +475,87 @@ public class GoatDaemon
                 return "";
             }
         }
+
+        public bool UpdateFile(string fileId, string filePath)
+        {
+            try
+            {
+                string token = GetValidToken();
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
+                byte[] fileData = File.ReadAllBytes(filePath);
+
+                var initReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/upload/drive/v3/files/" + fileId + "?uploadType=resumable");
+                initReq.Method = "PATCH";
+                initReq.Headers["Authorization"] = "Bearer " + token;
+                initReq.ContentType = "application/json; charset=UTF-8";
+                initReq.ContentLength = 0;
+
+                string uploadUri = "";
+                using (var resp = (HttpWebResponse)initReq.GetResponse())
+                {
+                    uploadUri = resp.Headers["Location"];
+                }
+
+                if (string.IsNullOrEmpty(uploadUri)) return false;
+
+                var putReq = (HttpWebRequest)WebRequest.Create(uploadUri);
+                putReq.Method = "PUT";
+                putReq.ContentLength = fileData.Length;
+                using (var s = putReq.GetRequestStream())
+                {
+                    s.Write(fileData, 0, fileData.Length);
+                }
+
+                using (var resp = (HttpWebResponse)putReq.GetResponse())
+                {
+                    return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[-] UpdateFile error for " + fileId + ": " + ex.Message);
+                return false;
+            }
+        }
+    }
+
+    public class SyncedFolderSettings
+    {
+        public bool SyncDesktop = false;
+        public bool SyncDocuments = false;
+        public bool SyncPictures = false;
+        public List<string> CustomFolders = new List<string>();
+
+        public static SyncedFolderSettings Load(string path)
+        {
+            var settings = new SyncedFolderSettings();
+            if (!File.Exists(path)) return settings;
+
+            try
+            {
+                string content = File.ReadAllText(path);
+                if (content.IndexOf("\"desktop\": true", StringComparison.OrdinalIgnoreCase) >= 0) settings.SyncDesktop = true;
+                if (content.IndexOf("\"documents\": true", StringComparison.OrdinalIgnoreCase) >= 0) settings.SyncDocuments = true;
+                if (content.IndexOf("\"pictures\": true", StringComparison.OrdinalIgnoreCase) >= 0) settings.SyncPictures = true;
+
+                var match = Regex.Match(content, "\"customFolders\"\\s*:\\s*\\[([^\\]]*)\\]");
+                if (match.Success)
+                {
+                    string arrayContent = match.Groups[1].Value;
+                    var folderMatches = Regex.Matches(arrayContent, "\"([^\"]+)\"");
+                    foreach (Match fm in folderMatches)
+                    {
+                        string f = fm.Groups[1].Value.Replace("\\\\", "\\");
+                        if (!string.IsNullOrEmpty(f) && !settings.CustomFolders.Contains(f))
+                        {
+                            settings.CustomFolders.Add(f);
+                        }
+                    }
+                }
+            }
+            catch {}
+            return settings;
+        }
     }
 
     private static CF_CALLBACK _fetchDataDelegate;
@@ -487,6 +566,8 @@ public class GoatDaemon
     private static GoogleDriveClient _gdriveClient;
     private static string _syncRoot;
     private static ConcurrentDictionary<string, string> _folderIdMap = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    private static ConcurrentDictionary<string, string> _fileIdMap = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    private static ConcurrentDictionary<string, DateTime> _fileLastSync = new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
     private static HashSet<string> _skippedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     public static void Main(string[] args)
@@ -496,7 +577,7 @@ public class GoatDaemon
         _syncRoot = Path.Combine(userHome, "Goat Drive");
 
         Console.WriteLine("============================================================");
-        Console.WriteLine("🐐 GOAT DRIVE PHASE 4: NON-BLOCKING UPLOAD & STREAMING ENGINE");
+        Console.WriteLine("🐐 GOAT DRIVE: IN-PLACE SYNC & FOLDER BACKUP ENGINE");
         Console.WriteLine("Sync Root: " + _syncRoot);
         Console.WriteLine("============================================================");
 
@@ -557,7 +638,7 @@ public class GoatDaemon
 
         Console.WriteLine("[2] CfConnectSyncRoot: ONLINE (ConnectionKey: " + _connKey.Internal + ")");
 
-        // 3. Ingest existing placeholders from manifest.tsv
+        // 3. Ingest existing placeholders from manifest.tsv and populate mapping
         string manifestPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "manifest.tsv");
         if (File.Exists(manifestPath))
         {
@@ -600,9 +681,20 @@ public class GoatDaemon
                     long.TryParse(parts[2], out size);
                     string fileId = parts[3];
 
+                    _fileIdMap[relPath] = fileId;
+
                     string fullPath = Path.Combine(_syncRoot, relPath);
                     string parentDir = Path.GetDirectoryName(fullPath);
                     string fileName = Path.GetFileName(fullPath);
+
+                    if (File.Exists(fullPath))
+                    {
+                        _fileLastSync[relPath] = File.GetLastWriteTimeUtc(fullPath);
+                    }
+                    else
+                    {
+                        _fileLastSync[relPath] = DateTime.UtcNow;
+                    }
 
                     if (!Directory.Exists(parentDir))
                     {
@@ -615,10 +707,10 @@ public class GoatDaemon
                     }
                 }
             }
-            Console.WriteLine("[+] Loaded " + dirCount + " directories and " + fileCount + " 0-byte placeholders!");
+            Console.WriteLine("[+] Loaded " + dirCount + " directories and " + fileCount + " placeholders (" + _fileIdMap.Count + " tracked files)!");
         }
 
-        // 4. Start Background Upload Scanner & Monitor
+        // 4. Start Background Upload & Folder Sync Scanner
         var uploadThread = new Thread(UploadScannerLoop)
         {
             IsBackground = true,
@@ -627,9 +719,9 @@ public class GoatDaemon
         uploadThread.Start();
 
         Console.WriteLine("\n============================================================");
-        Console.WriteLine("🚀 GOAT DRIVE PHASE 4 IS ACTIVE");
-        Console.WriteLine("• Non-blocking copy/paste into Goat Drive");
-        Console.WriteLine("• Automatic recursive folder upload to Google Drive");
+        Console.WriteLine("🚀 GOAT DRIVE ENGINE IS ACTIVE");
+        Console.WriteLine("• In-place updating on edit via PATCH (0 duplicates)");
+        Console.WriteLine("• Automatic backup for user-selected folders (Desktop, Documents, etc.)");
         Console.WriteLine("• On-demand hydration & streaming live");
         Console.WriteLine("============================================================\n");
 
@@ -656,14 +748,76 @@ public class GoatDaemon
         {
             try
             {
-                ScanDirectoryForUploads(_syncRoot);
+                // 1. Scan primary Goat Drive sync root
+                ScanDirectoryForUploads(_syncRoot, "root", _syncRoot);
+
+                // 2. Scan external user-configured folders
+                ScanExternalConfiguredFolders();
             }
             catch {}
-            Thread.Sleep(2000);
+            Thread.Sleep(3000);
         }
     }
 
-    private static void ScanDirectoryForUploads(string currentDir)
+    private static void ScanExternalConfiguredFolders()
+    {
+        string settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "synced_folders.json");
+        var settings = SyncedFolderSettings.Load(settingsPath);
+
+        if (settings.SyncDesktop)
+        {
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+            SyncExternalFolder("Desktop", desktop);
+        }
+
+        if (settings.SyncDocuments)
+        {
+            string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            SyncExternalFolder("Documents", docs);
+        }
+
+        if (settings.SyncPictures)
+        {
+            string pics = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+            SyncExternalFolder("Pictures", pics);
+        }
+
+        foreach (string customDir in settings.CustomFolders)
+        {
+            if (Directory.Exists(customDir))
+            {
+                string folderName = Path.GetFileName(customDir.TrimEnd('\\', '/'));
+                if (!string.IsNullOrEmpty(folderName))
+                {
+                    SyncExternalFolder(folderName, customDir);
+                }
+            }
+        }
+    }
+
+    private static void SyncExternalFolder(string folderName, string localPath)
+    {
+        if (!Directory.Exists(localPath)) return;
+
+        // Ensure cloud root folder exists
+        if (!_folderIdMap.ContainsKey(folderName))
+        {
+            string newId = _gdriveClient.CreateFolder(folderName, "root");
+            if (!string.IsNullOrEmpty(newId) && newId != "FORBIDDEN_PARENT")
+            {
+                _folderIdMap[folderName] = newId;
+            }
+            else
+            {
+                return;
+            }
+        }
+
+        string rootFolderId = _folderIdMap[folderName];
+        ScanDirectoryForUploads(localPath, rootFolderId, localPath, folderName);
+    }
+
+    private static void ScanDirectoryForUploads(string currentDir, string parentId, string baseDir, string prefix = "")
     {
         if (!Directory.Exists(currentDir)) return;
 
@@ -674,28 +828,32 @@ public class GoatDaemon
             string dirName = Path.GetFileName(subDir);
             if (dirName.StartsWith(".") || dirName.StartsWith("~") || dirName.Contains(".tmp")) continue;
 
-            string relPath = GetRelativePath(_syncRoot, subDir);
-            if (!_folderIdMap.ContainsKey(relPath) && !_skippedPaths.Contains(relPath))
-            {
-                string parentRel = GetRelativePath(_syncRoot, currentDir);
-                string parentId = _folderIdMap.ContainsKey(parentRel) ? _folderIdMap[parentRel] : "root";
+            string relPath = GetRelativePath(baseDir, subDir);
+            string mapKey = string.IsNullOrEmpty(prefix) ? relPath : (prefix + "/" + relPath);
 
-                Console.WriteLine("\n[UPLOAD] New folder detected: " + relPath);
-                Console.WriteLine("         Creating on Google Drive (ParentId: " + parentId + ")...");
-                string newFolderId = _gdriveClient.CreateFolder(dirName, parentId);
+            if (!_folderIdMap.ContainsKey(mapKey) && !_skippedPaths.Contains(mapKey))
+            {
+                string parentRel = GetRelativePath(baseDir, currentDir);
+                string parentMapKey = string.IsNullOrEmpty(prefix) ? parentRel : (prefix + "/" + parentRel);
+                string currParentId = _folderIdMap.ContainsKey(parentMapKey) ? _folderIdMap[parentMapKey] : parentId;
+
+                Console.WriteLine("\n[SYNC] New folder detected: " + mapKey);
+                Console.WriteLine("       Creating on Google Drive (ParentId: " + currParentId + ")...");
+                string newFolderId = _gdriveClient.CreateFolder(dirName, currParentId);
 
                 if (!string.IsNullOrEmpty(newFolderId) && newFolderId != "FORBIDDEN_PARENT")
                 {
-                    _folderIdMap[relPath] = newFolderId;
+                    _folderIdMap[mapKey] = newFolderId;
                     Console.WriteLine("[SUCCESS] Folder created on Google Drive! ID: " + newFolderId);
                 }
                 else
                 {
-                    _skippedPaths.Add(relPath);
+                    _skippedPaths.Add(mapKey);
                 }
             }
 
-            ScanDirectoryForUploads(subDir);
+            string subParentId = _folderIdMap.ContainsKey(mapKey) ? _folderIdMap[mapKey] : parentId;
+            ScanDirectoryForUploads(subDir, subParentId, baseDir, prefix);
         }
 
         // 2. Process files
@@ -707,34 +865,86 @@ public class GoatDaemon
                 string fileName = Path.GetFileName(filePath);
                 if (fileName.StartsWith(".") || fileName.StartsWith("~$") || fileName.EndsWith(".tmp")) continue;
 
-                string relPath = GetRelativePath(_syncRoot, filePath);
-                if (_skippedPaths.Contains(relPath)) continue;
+                string relPath = GetRelativePath(baseDir, filePath);
+                string mapKey = string.IsNullOrEmpty(prefix) ? relPath : (prefix + "/" + relPath);
+
+                if (_skippedPaths.Contains(mapKey)) continue;
 
                 var fi = new FileInfo(filePath);
-                bool isPlaceholder = (fi.Attributes & (FileAttributes)0x400) != 0;
+                bool isReparsePoint = (fi.Attributes & FileAttributes.ReparsePoint) != 0;
 
-                if (!isPlaceholder && fi.Length > 0)
+                // Case A: File is already tracked in Google Drive
+                if (_fileIdMap.ContainsKey(mapKey))
                 {
-                    if (IsFileLocked(filePath)) continue;
-
-                    string parentRel = GetRelativePath(_syncRoot, currentDir);
-                    string parentId = _folderIdMap.ContainsKey(parentRel) ? _folderIdMap[parentRel] : "root";
-
-                    Console.WriteLine("\n[UPLOAD] New file detected: " + relPath);
-                    Console.WriteLine("         Uploading to Google Drive (" + fi.Length + " bytes)...");
-
-                    var sw = System.Diagnostics.Stopwatch.StartNew();
-                    string fileId = _gdriveClient.UploadFile(filePath, parentId);
-                    sw.Stop();
-
-                    if (!string.IsNullOrEmpty(fileId) && fileId != "FORBIDDEN_PARENT")
+                    string existingFileId = _fileIdMap[mapKey];
+                    DateTime lastSync;
+                    if (_fileLastSync.TryGetValue(mapKey, out lastSync))
                     {
-                        Console.WriteLine("         Upload complete in " + sw.ElapsedMilliseconds + " ms! (FileId: " + fileId + ")");
-                        ConvertToCloudPlaceholder(filePath, fileId);
+                        // Check if file was modified locally (with 2-second tolerance)
+                        if (fi.LastWriteTimeUtc > lastSync.AddSeconds(2) && !isReparsePoint && fi.Length > 0)
+                        {
+                            if (IsFileLocked(filePath)) continue;
+
+                            Console.WriteLine("\n[UPDATE] File modified locally: " + mapKey);
+                            Console.WriteLine("         Updating in-place on Google Drive (FileId: " + existingFileId + ")...");
+                            var sw = System.Diagnostics.Stopwatch.StartNew();
+                            bool ok = _gdriveClient.UpdateFile(existingFileId, filePath);
+                            sw.Stop();
+
+                            if (ok)
+                            {
+                                Console.WriteLine("[SUCCESS] In-place update complete in " + sw.ElapsedMilliseconds + " ms! (0 duplicates)");
+                                _fileLastSync[mapKey] = fi.LastWriteTimeUtc;
+                            }
+                        }
                     }
                     else
                     {
-                        _skippedPaths.Add(relPath);
+                        _fileLastSync[mapKey] = fi.LastWriteTimeUtc;
+                    }
+                }
+                // Case B: Brand new file created or pasted
+                else
+                {
+                    if (!isReparsePoint && fi.Length > 0)
+                    {
+                        if (IsFileLocked(filePath)) continue;
+
+                        string parentRel = GetRelativePath(baseDir, currentDir);
+                        string parentMapKey = string.IsNullOrEmpty(prefix) ? parentRel : (prefix + "/" + parentRel);
+                        string currParentId = _folderIdMap.ContainsKey(parentMapKey) ? _folderIdMap[parentMapKey] : parentId;
+
+                        Console.WriteLine("\n[UPLOAD] New file detected: " + mapKey);
+                        Console.WriteLine("         Uploading to Google Drive (" + fi.Length + " bytes)...");
+
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        string fileId = _gdriveClient.UploadFile(filePath, currParentId);
+                        sw.Stop();
+
+                        if (!string.IsNullOrEmpty(fileId) && fileId != "FORBIDDEN_PARENT")
+                        {
+                            Console.WriteLine("         Upload complete in " + sw.ElapsedMilliseconds + " ms! (FileId: " + fileId + ")");
+                            _fileIdMap[mapKey] = fileId;
+                            _fileLastSync[mapKey] = fi.LastWriteTimeUtc;
+
+                            // Record in manifest.tsv so it is remembered permanently
+                            try
+                            {
+                                string manifestPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "manifest.tsv");
+                                File.AppendAllText(manifestPath, string.Format("FILE\t{0}\t{1}\t{2}\n", mapKey, fi.Length, fileId));
+                            }
+                            catch {}
+
+                            // If inside syncRoot, convert to cloud placeholder
+                            if (string.IsNullOrEmpty(prefix))
+                            {
+                                ConvertToCloudPlaceholder(filePath, fileId);
+                            }
+                        }
+                        else
+                        {
+                            _skippedPaths.Add(mapKey);
+                        }
                     }
                 }
             }
@@ -746,7 +956,7 @@ public class GoatDaemon
     {
         try
         {
-            using (var stream = File.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var stream = File.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.None))
             {
                 return false;
             }
@@ -885,8 +1095,6 @@ public class GoatDaemon
         try
         {
             var info = (CF_CALLBACK_INFO)Marshal.PtrToStructure(callbackInfoPtr, typeof(CF_CALLBACK_INFO));
-            var param = (CF_CALLBACK_PARAMETERS)Marshal.PtrToStructure(callbackParamsPtr, typeof(CF_CALLBACK_PARAMETERS));
-
             string path = (info.NormalizedPath != IntPtr.Zero) ? Marshal.PtrToStringUni(info.NormalizedPath) : "";
             Console.WriteLine("\n[HYDRATION] User requested file: " + path);
 

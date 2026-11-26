@@ -5,6 +5,8 @@ using System.Text;
 using System.Drawing;
 using System.Diagnostics;
 using System.Threading;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 
@@ -50,7 +52,7 @@ public class GoatTray : Form
         this.FormBorderStyle = FormBorderStyle.None;
         this.StartPosition = FormStartPosition.Manual;
         this.ShowInTaskbar = false;
-        this.Size = new Size(360, 410);
+        this.Size = new Size(360, 460);
         this.BackColor = Color.FromArgb(32, 33, 36);
         this.ForeColor = Color.White;
         this.TopMost = true;
@@ -64,7 +66,8 @@ public class GoatTray : Form
         _trayMenu.Items.Add("📁 Open Goat Drive", null, (s, e) => OpenGoatFolder());
         _trayMenu.Items.Add("🌐 Open Google Drive Web", null, (s, e) => OpenWebDrive());
         _trayMenu.Items.Add(new ToolStripSeparator());
-        _trayMenu.Items.Add("📊 Account & Quota", null, (s, e) => ToggleFlyout());
+        _trayMenu.Items.Add("⚙️ Choose Folders to Sync...", null, (s, e) => ShowFolderSyncDialog());
+        _trayMenu.Items.Add("📊 Account & Storage Quota", null, (s, e) => ToggleFlyout());
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add("❌ Exit Goat Drive", null, (s, e) => ExitApplication());
 
@@ -184,8 +187,8 @@ public class GoatTray : Form
         quotaCard.Controls.Add(_quotaBar);
         this.Controls.Add(quotaCard);
 
-        // 4. Quick Action Buttons
-        var btnOpenFolder = CreateButton("📁 Open Folder", new Point(15, 272), new Size(160, 42), Color.FromArgb(55, 58, 62));
+        // 4. Action Buttons
+        var btnOpenFolder = CreateButton("📁 Open Folder", new Point(15, 272), new Size(160, 40), Color.FromArgb(55, 58, 62));
         btnOpenFolder.Click += (s, e) =>
         {
             HideFlyout();
@@ -193,7 +196,7 @@ public class GoatTray : Form
         };
         this.Controls.Add(btnOpenFolder);
 
-        var btnOpenWeb = CreateButton("🌐 Web View", new Point(185, 272), new Size(160, 42), Color.FromArgb(55, 58, 62));
+        var btnOpenWeb = CreateButton("🌐 Web View", new Point(185, 272), new Size(160, 40), Color.FromArgb(55, 58, 62));
         btnOpenWeb.Click += (s, e) =>
         {
             HideFlyout();
@@ -201,11 +204,21 @@ public class GoatTray : Form
         };
         this.Controls.Add(btnOpenWeb);
 
-        var btnRefresh = CreateButton("🔄 Refresh Quota", new Point(15, 324), new Size(160, 38), Color.FromArgb(42, 45, 48));
+        // 5. Choose Folders to Sync Button (Full Width, Accent)
+        var btnChooseFolders = CreateButton("⚙️ Choose Folders to Sync...", new Point(15, 322), new Size(330, 42), Color.FromArgb(26, 115, 232));
+        btnChooseFolders.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+        btnChooseFolders.Click += (s, e) =>
+        {
+            HideFlyout();
+            ShowFolderSyncDialog();
+        };
+        this.Controls.Add(btnChooseFolders);
+
+        var btnRefresh = CreateButton("🔄 Refresh Quota", new Point(15, 374), new Size(160, 36), Color.FromArgb(42, 45, 48));
         btnRefresh.Click += (s, e) => LoadAccountInfoAsync();
         this.Controls.Add(btnRefresh);
 
-        var btnClose = CreateButton("Close", new Point(185, 324), new Size(160, 38), Color.FromArgb(42, 45, 48));
+        var btnClose = CreateButton("Close", new Point(185, 374), new Size(160, 36), Color.FromArgb(42, 45, 48));
         btnClose.Click += (s, e) => HideFlyout();
         this.Controls.Add(btnClose);
 
@@ -266,6 +279,14 @@ public class GoatTray : Form
     private void OpenWebDrive()
     {
         try { Process.Start("https://drive.google.com"); } catch {}
+    }
+
+    private void ShowFolderSyncDialog()
+    {
+        using (var dlg = new FolderSyncForm())
+        {
+            dlg.ShowDialog();
+        }
     }
 
     private void EnsureDaemonRunning()
@@ -420,5 +441,301 @@ public class GoatTray : Form
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.Run(new GoatTray());
+    }
+}
+
+// ========================================================================
+// FOLDER SYNC & BACKUP CONFIGURATION FORM (ONEDRIVE-STYLE FOLDER CHOOSER)
+// ========================================================================
+public class FolderSyncForm : Form
+{
+    private CheckBox _chkDesktop;
+    private CheckBox _chkDocuments;
+    private CheckBox _chkPictures;
+    private ListBox _lstCustomFolders;
+    private string _settingsPath;
+
+    public FolderSyncForm()
+    {
+        _settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "synced_folders.json");
+        InitializeComponent();
+        LoadSettings();
+    }
+
+    private void InitializeComponent()
+    {
+        this.Text = "Goat Drive - Choose Folders to Sync";
+        this.Size = new Size(520, 560);
+        this.FormBorderStyle = FormBorderStyle.FixedDialog;
+        this.MaximizeBox = false;
+        this.MinimizeBox = false;
+        this.StartPosition = FormStartPosition.CenterScreen;
+        this.BackColor = Color.FromArgb(32, 33, 36);
+        this.ForeColor = Color.White;
+
+        // 1. Header
+        var pnlHeader = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 75,
+            BackColor = Color.FromArgb(24, 25, 27)
+        };
+
+        var lblHeader = new Label
+        {
+            Text = "📁 Choose Folders to Sync",
+            Font = new Font("Segoe UI", 12.5f, FontStyle.Bold),
+            ForeColor = Color.White,
+            AutoSize = true,
+            Location = new Point(18, 12)
+        };
+
+        var lblSub = new Label
+        {
+            Text = "Selected folders automatically sync to Goat Drive & Cloud without manual copy-pasting.",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            ForeColor = Color.FromArgb(170, 175, 180),
+            AutoSize = true,
+            Location = new Point(20, 42)
+        };
+
+        pnlHeader.Controls.Add(lblHeader);
+        pnlHeader.Controls.Add(lblSub);
+        this.Controls.Add(pnlHeader);
+
+        // 2. Preset Folders Card (Desktop, Documents, Pictures)
+        var pnlPresets = new Panel
+        {
+            Location = new Point(20, 95),
+            Size = new Size(465, 130),
+            BackColor = Color.FromArgb(45, 47, 50)
+        };
+
+        var lblPresets = new Label
+        {
+            Text = "Standard PC Folders (Auto-Backup):",
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(220, 225, 230),
+            AutoSize = true,
+            Location = new Point(15, 10)
+        };
+        pnlPresets.Controls.Add(lblPresets);
+
+        string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        _chkDesktop = new CheckBox
+        {
+            Text = "🖥️  Desktop (" + Path.Combine(userHome, "Desktop") + ")",
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+            ForeColor = Color.White,
+            AutoSize = true,
+            Location = new Point(18, 36)
+        };
+        pnlPresets.Controls.Add(_chkDesktop);
+
+        _chkDocuments = new CheckBox
+        {
+            Text = "📄  Documents (" + Path.Combine(userHome, "Documents") + ")",
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+            ForeColor = Color.White,
+            AutoSize = true,
+            Location = new Point(18, 64)
+        };
+        pnlPresets.Controls.Add(_chkDocuments);
+
+        _chkPictures = new CheckBox
+        {
+            Text = "🖼️  Pictures (" + Path.Combine(userHome, "Pictures") + ")",
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+            ForeColor = Color.White,
+            AutoSize = true,
+            Location = new Point(18, 92)
+        };
+        pnlPresets.Controls.Add(_chkPictures);
+
+        this.Controls.Add(pnlPresets);
+
+        // 3. Custom Folders Card
+        var pnlCustom = new Panel
+        {
+            Location = new Point(20, 240),
+            Size = new Size(465, 205),
+            BackColor = Color.FromArgb(45, 47, 50)
+        };
+
+        var lblCustom = new Label
+        {
+            Text = "Custom Folders to Sync:",
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(220, 225, 230),
+            AutoSize = true,
+            Location = new Point(15, 10)
+        };
+        pnlCustom.Controls.Add(lblCustom);
+
+        _lstCustomFolders = new ListBox
+        {
+            Location = new Point(15, 35),
+            Size = new Size(435, 115),
+            BackColor = Color.FromArgb(32, 33, 36),
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular)
+        };
+        pnlCustom.Controls.Add(_lstCustomFolders);
+
+        var btnAddFolder = new Button
+        {
+            Text = "➕ Add Folder...",
+            Location = new Point(15, 160),
+            Size = new Size(130, 32),
+            BackColor = Color.FromArgb(60, 64, 67),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+        btnAddFolder.FlatAppearance.BorderSize = 0;
+        btnAddFolder.Click += (s, e) => AddCustomFolder();
+        pnlCustom.Controls.Add(btnAddFolder);
+
+        var btnRemoveFolder = new Button
+        {
+            Text = "➖ Remove",
+            Location = new Point(155, 160),
+            Size = new Size(110, 32),
+            BackColor = Color.FromArgb(60, 64, 67),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+        btnRemoveFolder.FlatAppearance.BorderSize = 0;
+        btnRemoveFolder.Click += (s, e) => RemoveSelectedFolder();
+        pnlCustom.Controls.Add(btnRemoveFolder);
+
+        this.Controls.Add(pnlCustom);
+
+        // 4. Bottom Controls (Save & Cancel)
+        var btnSave = new Button
+        {
+            Text = "💾 Save & Sync Now",
+            Location = new Point(230, 465),
+            Size = new Size(150, 38),
+            BackColor = Color.FromArgb(26, 115, 232),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            Cursor = Cursors.Hand
+        };
+        btnSave.FlatAppearance.BorderSize = 0;
+        btnSave.Click += (s, e) => SaveAndApply();
+        this.Controls.Add(btnSave);
+
+        var btnCancel = new Button
+        {
+            Text = "Cancel",
+            Location = new Point(390, 465),
+            Size = new Size(95, 38),
+            BackColor = Color.FromArgb(50, 52, 55),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+        btnCancel.FlatAppearance.BorderSize = 0;
+        btnCancel.Click += (s, e) => this.Close();
+        this.Controls.Add(btnCancel);
+    }
+
+    private void AddCustomFolder()
+    {
+        using (var fbd = new FolderBrowserDialog())
+        {
+            fbd.Description = "Select a folder on your PC to sync with Goat Drive:";
+            if (fbd.ShowDialog() == DialogResult.OK && !string.IsNullOrEmpty(fbd.SelectedPath))
+            {
+                if (!_lstCustomFolders.Items.Contains(fbd.SelectedPath))
+                {
+                    _lstCustomFolders.Items.Add(fbd.SelectedPath);
+                }
+            }
+        }
+    }
+
+    private void RemoveSelectedFolder()
+    {
+        if (_lstCustomFolders.SelectedIndex >= 0)
+        {
+            _lstCustomFolders.Items.RemoveAt(_lstCustomFolders.SelectedIndex);
+        }
+    }
+
+    private void LoadSettings()
+    {
+        if (!File.Exists(_settingsPath)) return;
+
+        try
+        {
+            string content = File.ReadAllText(_settingsPath);
+            _chkDesktop.Checked = content.IndexOf("\"desktop\": true", StringComparison.OrdinalIgnoreCase) >= 0;
+            _chkDocuments.Checked = content.IndexOf("\"documents\": true", StringComparison.OrdinalIgnoreCase) >= 0;
+            _chkPictures.Checked = content.IndexOf("\"pictures\": true", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            var match = Regex.Match(content, "\"customFolders\"\\s*:\\s*\\[([^\\]]*)\\]");
+            if (match.Success)
+            {
+                string arrayContent = match.Groups[1].Value;
+                var folderMatches = Regex.Matches(arrayContent, "\"([^\"]+)\"");
+                foreach (Match fm in folderMatches)
+                {
+                    string f = fm.Groups[1].Value.Replace("\\\\", "\\");
+                    if (!string.IsNullOrEmpty(f) && !_lstCustomFolders.Items.Contains(f))
+                    {
+                        _lstCustomFolders.Items.Add(f);
+                    }
+                }
+            }
+        }
+        catch {}
+    }
+
+    private void SaveAndApply()
+    {
+        try
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("{");
+            sb.AppendLine(string.Format("  \"desktop\": {0},", _chkDesktop.Checked ? "true" : "false"));
+            sb.AppendLine(string.Format("  \"documents\": {0},", _chkDocuments.Checked ? "true" : "false"));
+            sb.AppendLine(string.Format("  \"pictures\": {0},", _chkPictures.Checked ? "true" : "false"));
+            sb.AppendLine("  \"customFolders\": [");
+
+            for (int i = 0; i < _lstCustomFolders.Items.Count; i++)
+            {
+                string folderPath = _lstCustomFolders.Items[i].ToString().Replace("\\", "\\\\");
+                sb.Append("    \"" + folderPath + "\"");
+                if (i < _lstCustomFolders.Items.Count - 1) sb.Append(",");
+                sb.AppendLine();
+            }
+
+            sb.AppendLine("  ]");
+            sb.AppendLine("}");
+
+            File.WriteAllText(_settingsPath, sb.ToString(), Encoding.UTF8);
+
+            MessageBox.Show(
+                "Synced folders updated!\nGoat Drive will automatically keep your selected folders continuously synced with Google Drive in the background.",
+                "Goat Drive",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information
+            );
+
+            this.Close();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Failed to save settings: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 }
