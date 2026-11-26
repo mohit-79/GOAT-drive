@@ -64,7 +64,6 @@ def sync_cloud_tree_to_local(nodes):
                 if parent_dir and not os.path.exists(parent_dir):
                     os.makedirs(parent_dir, exist_ok=True)
 
-                # BaseDirectoryPath is parent_dir, relative_name is filename
                 success = cfapi.create_placeholder(
                     sync_root_path=parent_dir,
                     relative_name=filename,
@@ -102,28 +101,22 @@ def generate_sample_drive_tree():
     multi-megabyte and gigabyte sizes to demonstrate 0-byte instant population.
     """
     return [
-        # Folders
         {"id": "folder_docs", "name": "Work Documents", "is_directory": 1, "relative_path": "Work Documents"},
         {"id": "folder_media", "name": "Media Assets", "is_directory": 1, "relative_path": "Media Assets"},
         {"id": "folder_footage", "name": "4K Footage", "is_directory": 1, "relative_path": os.path.join("Media Assets", "4K Footage")},
         {"id": "folder_personal", "name": "Personal Archive", "is_directory": 1, "relative_path": "Personal Archive"},
 
-        # Files in Root
         {"id": "file_annual_report", "name": "Q4_Financial_Report_2026.xlsx", "size": 15 * 1024 * 1024, "is_directory": 0, "relative_path": "Q4_Financial_Report_2026.xlsx"},
         {"id": "file_roadmap", "name": "Product_Roadmap_Master.pdf", "size": 48 * 1024 * 1024, "is_directory": 0, "relative_path": "Product_Roadmap_Master.pdf"},
 
-        # Files in Work Documents
         {"id": "file_pitch", "name": "Investor_Pitch_Deck.pptx", "size": 180 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Work Documents", "Investor_Pitch_Deck.pptx")},
         {"id": "file_contracts", "name": "Master_Services_Agreement.docx", "size": 4 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Work Documents", "Master_Services_Agreement.docx")},
 
-        # Files in Media Assets
         {"id": "file_hero_img", "name": "Hero_Banner_RAW.psd", "size": 350 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Media Assets", "Hero_Banner_RAW.psd")},
         {"id": "file_logo_pkg", "name": "Branding_Assets_Full.zip", "size": 120 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Media Assets", "Branding_Assets_Full.zip")},
 
-        # Files in Media Assets/4K Footage (Large 1.5 GB file to prove 0-byte instant sync)
         {"id": "file_b_roll", "name": "Drone_Flight_4K_Reel.mp4", "size": 1500 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Media Assets", "4K Footage", "Drone_Flight_4K_Reel.mp4")},
 
-        # Files in Personal Archive
         {"id": "file_backup", "name": "Tax_Records_Archive.zip", "size": 75 * 1024 * 1024, "is_directory": 0, "relative_path": os.path.join("Personal Archive", "Tax_Records_Archive.zip")},
     ]
 
@@ -140,6 +133,12 @@ def live_google_drive_sync(credentials_file="credentials.json"):
     creds = None
     token_path = os.path.join(os.path.dirname(__file__), "token.json")
 
+    # Check for credentials.json or credentials.json.json
+    if not os.path.exists(credentials_file):
+        alt_path = credentials_file + ".json"
+        if os.path.exists(alt_path):
+            credentials_file = alt_path
+
     if os.path.exists(token_path):
         creds = Credentials.from_authorized_user_file(token_path, SCOPES)
     if not creds or not creds.valid:
@@ -147,15 +146,20 @@ def live_google_drive_sync(credentials_file="credentials.json"):
             creds.refresh(Request())
         else:
             if not os.path.exists(credentials_file):
-                print(f"[!] {credentials_file} not found. Using local test metadata tree.")
+                print(f"[!] Neither {credentials_file} nor {credentials_file}.json was found.")
+                print("[!] Please download your OAuth client credentials and save them as credentials.json")
                 return False
+            print(f"[+] Found OAuth configuration: {credentials_file}")
+            print("[*] Opening your web browser for Google Account authentication...")
+            print("[*] Please approve access in your browser to sync your Google Drive.")
             flow = InstalledAppFlow.from_client_secrets_file(credentials_file, SCOPES)
             creds = flow.run_local_server(port=0)
         with open(token_path, 'w') as token:
             token.write(creds.to_json())
 
     service = build('drive', 'v3', credentials=creds)
-    print("[+] Connected to Google Drive API v3. Ingesting remote files...")
+    print("\n[+] Authentication successful! Connected to Google Drive API v3.")
+    print("[*] Fetching file hierarchy from Google Drive...")
 
     query = "trashed = false"
     fields = "nextPageToken, files(id, name, mimeType, size, parents, modifiedTime, md5Checksum)"
@@ -169,6 +173,8 @@ def live_google_drive_sync(credentials_file="credentials.json"):
         page_token = results.get('nextPageToken', None)
         if not page_token:
             break
+
+    print(f"[+] Found {len(all_files)} total items in Google Drive.")
 
     folder_map = {f['id']: f['name'] for f in all_files if f['mimeType'] == 'application/vnd.google-apps.folder'}
     parent_map = {f['id']: f['parents'][0] if f.get('parents') else None for f in all_files}
@@ -212,5 +218,13 @@ if __name__ == "__main__":
             nodes = generate_sample_drive_tree()
             sync_cloud_tree_to_local(nodes)
     else:
-        nodes = generate_sample_drive_tree()
-        sync_cloud_tree_to_local(nodes)
+        # Default behavior: if credentials.json exists, prompt or use sample
+        if os.path.exists("credentials.json") or os.path.exists("credentials.json.json"):
+            print("[+] Found credentials.json. Running live Google Drive sync...")
+            success = live_google_drive_sync("credentials.json")
+            if not success:
+                nodes = generate_sample_drive_tree()
+                sync_cloud_tree_to_local(nodes)
+        else:
+            nodes = generate_sample_drive_tree()
+            sync_cloud_tree_to_local(nodes)
