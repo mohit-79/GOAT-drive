@@ -27,13 +27,20 @@ ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
 
-# Google Drive Secrets / Credentials
-client_secrets.json
-token.json
+# Google Drive Secrets & Tokens (NEVER COMMIT TO VCS)
 credentials.json
+token.json
+client_secrets.json
 .env
 
 # IDEs
 .vs/
 .vscode/
 .idea/
+
+# Local diagnostic scratch files
+test_*.py
+test_*.cs
+test_*.exe
+test_*.ps1
+upload_manifest.py
