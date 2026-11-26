@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -28,6 +29,15 @@ public class GoatDaemon
     [DllImport("cldapi.dll", ExactSpelling = true)]
     public static extern int CfDisconnectSyncRoot(CF_CONNECTION_KEY connectionKey);
 
+    [DllImport("cldapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern int CfCreatePlaceholders(
+        string baseDirectoryPath,
+        [In, Out] CF_PLACEHOLDER_CREATE_INFO[] placeholderArray,
+        uint placeholderCount,
+        uint createFlags,
+        out uint entriesProcessed
+    );
+
     [DllImport("cldapi.dll", ExactSpelling = true)]
     public static extern int CfExecute(
         ref CF_OPERATION_INFO opInfo,
@@ -35,11 +45,10 @@ public class GoatDaemon
     );
 
     public const uint CF_OPERATION_TYPE_TRANSFER_DATA = 0;
-    public const uint CF_OPERATION_TYPE_ACK_DATA = 2;
-
     public const uint CF_CALLBACK_TYPE_FETCH_DATA = 0;
     public const uint CF_CALLBACK_TYPE_CANCEL_FETCH_DATA = 2;
     public const uint CF_CALLBACK_TYPE_NONE = 0xFFFFFFFF;
+    public const uint CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC = 2;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct CF_CONNECTION_KEY
@@ -94,6 +103,35 @@ public class GoatDaemon
         public uint InSync;
         public uint HardLink;
         public uint PlaceholderManagement;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct FILE_BASIC_INFO
+    {
+        public long CreationTime;
+        public long LastAccessTime;
+        public long LastWriteTime;
+        public long ChangeTime;
+        public uint FileAttributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct CF_FS_METADATA
+    {
+        public FILE_BASIC_INFO BasicInfo;
+        public long FileSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct CF_PLACEHOLDER_CREATE_INFO
+    {
+        public string RelativeFileName;
+        public CF_FS_METADATA FsMetadata;
+        public IntPtr FileIdentity;
+        public uint FileIdentityLength;
+        public uint Flags;
+        public int Result;
+        public long CreateUsn;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -165,19 +203,25 @@ public class GoatDaemon
 
     private static CF_CALLBACK _fetchDataDelegate;
     private static CF_CALLBACK _cancelFetchDataDelegate;
+    private static CF_CONNECTION_KEY _connKey;
 
     public static void Main(string[] args)
     {
+        Console.OutputEncoding = Encoding.UTF8;
         string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string syncRoot = Path.Combine(userHome, "Goat Drive");
+
+        Console.WriteLine("============================================================");
+        Console.WriteLine("🐐 GOAT DRIVE NATIVE ENGINE (C# CLR)");
+        Console.WriteLine("Sync Root: " + syncRoot);
+        Console.WriteLine("============================================================");
 
         if (!Directory.Exists(syncRoot))
         {
             Directory.CreateDirectory(syncRoot);
         }
 
-        CfUnregisterSyncRoot(syncRoot);
-
+        // 1. Register Sync Root with ALWAYS_FULL policy
         var reg = new CF_SYNC_REGISTRATION
         {
             StructSize = (uint)Marshal.SizeOf(typeof(CF_SYNC_REGISTRATION)),
@@ -190,17 +234,17 @@ public class GoatDaemon
         {
             StructSize = (uint)Marshal.SizeOf(typeof(CF_SYNC_POLICIES)),
             Hydration = new CF_HYDRATION_POLICY { Primary = 0, Modifier = 0 }, // PARTIAL, NONE
-            Population = new CF_POPULATION_POLICY { Primary = 2, Modifier = 0 }, // ALWAYS_FULL
+            Population = new CF_POPULATION_POLICY { Primary = 2, Modifier = 0 }, // ALWAYS_FULL (Never blocks Explorer)
             InSync = 256
         };
 
         int regHr = CfRegisterSyncRoot(syncRoot, ref reg, ref policies, 0);
-        Console.WriteLine("[*] CfRegisterSyncRoot: 0x" + regHr.ToString("X"));
+        Console.WriteLine("[1] CfRegisterSyncRoot: 0x" + regHr.ToString("X"));
 
+        // 2. Connect Sync Root
         _fetchDataDelegate = OnFetchData;
         _cancelFetchDataDelegate = OnCancelFetchData;
 
-        // Only register FETCH_DATA and CANCEL_FETCH_DATA so directory enumeration is never intercepted!
         var callbacks = new CF_CALLBACK_REGISTRATION[]
         {
             new CF_CALLBACK_REGISTRATION { Type = CF_CALLBACK_TYPE_FETCH_DATA, Callback = Marshal.GetFunctionPointerForDelegate(_fetchDataDelegate) },
@@ -208,26 +252,146 @@ public class GoatDaemon
             new CF_CALLBACK_REGISTRATION { Type = CF_CALLBACK_TYPE_NONE, Callback = IntPtr.Zero }
         };
 
-        CF_CONNECTION_KEY connKey;
-        int hr = CfConnectSyncRoot(syncRoot, callbacks, IntPtr.Zero, 0, out connKey);
-
+        int hr = CfConnectSyncRoot(syncRoot, callbacks, IntPtr.Zero, 0, out _connKey);
         if (hr != 0)
         {
             Console.WriteLine("[-] CfConnectSyncRoot failed: 0x" + hr.ToString("X"));
             return;
         }
 
-        Console.WriteLine("[SUCCESS] GoatDaemon is ACTIVE and connected to Windows Cloud Filter!");
-        Console.WriteLine("ConnectionKey: " + connKey.Internal);
+        Console.WriteLine("[2] CfConnectSyncRoot: ONLINE (ConnectionKey: " + _connKey.Internal + ")");
+
+        // 3. Create placeholders from manifest.tsv
+        string manifestPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "manifest.tsv");
+        if (File.Exists(manifestPath))
+        {
+            Console.WriteLine("[3] Processing manifest.tsv...");
+            string[] lines = File.ReadAllLines(manifestPath, Encoding.UTF8);
+            int dirCount = 0;
+            int fileCount = 0;
+
+            // First pass: create all directories
+            foreach (string line in lines)
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                string[] parts = line.Split('\t');
+                if (parts.Length < 4) continue;
+
+                if (parts[0] == "DIR")
+                {
+                    string dirPath = Path.Combine(syncRoot, parts[1]);
+                    if (!Directory.Exists(dirPath))
+                    {
+                        Directory.CreateDirectory(dirPath);
+                    }
+                    dirCount++;
+                }
+            }
+
+            // Second pass: create 0-byte cloud placeholders
+            foreach (string line in lines)
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                string[] parts = line.Split('\t');
+                if (parts.Length < 4) continue;
+
+                if (parts[0] == "FILE")
+                {
+                    string relPath = parts[1];
+                    long size;
+                    long.TryParse(parts[2], out size);
+                    string fileId = parts[3];
+
+                    string fullPath = Path.Combine(syncRoot, relPath);
+                    string parentDir = Path.GetDirectoryName(fullPath);
+                    string fileName = Path.GetFileName(fullPath);
+
+                    if (!Directory.Exists(parentDir))
+                    {
+                        Directory.CreateDirectory(parentDir);
+                    }
+
+                    if (CreatePlaceholder(parentDir, fileName, size, fileId))
+                    {
+                        fileCount++;
+                    }
+                }
+            }
+            Console.WriteLine("[+] Populated " + dirCount + " directories and " + fileCount + " 0-byte placeholders!");
+        }
+
+        Console.WriteLine("\n============================================================");
+        Console.WriteLine("🚀 GOAT DRIVE IS SERVING WINDOWS FILE EXPLORER");
+        Console.WriteLine("• Explorer sidebar navigation is fast & responsive");
+        Console.WriteLine("• Status badges (☁️) are active");
+        Console.WriteLine("• Press Ctrl+C to cleanly disconnect");
+        Console.WriteLine("============================================================\n");
 
         var resetEvent = new ManualResetEvent(false);
+        Console.CancelKeyPress += (s, e) =>
+        {
+            e.Cancel = true;
+            Console.WriteLine("\n[*] Shutting down GoatDaemon cleanly...");
+            CfDisconnectSyncRoot(_connKey);
+            resetEvent.Set();
+        };
+
         AppDomain.CurrentDomain.ProcessExit += (s, e) =>
         {
-            CfDisconnectSyncRoot(connKey);
+            CfDisconnectSyncRoot(_connKey);
             resetEvent.Set();
         };
 
         resetEvent.WaitOne();
+    }
+
+    private static bool CreatePlaceholder(string parentDir, string fileName, long size, string fileId)
+    {
+        byte[] idBytes = Encoding.UTF8.GetBytes(fileId);
+        IntPtr idPtr = Marshal.AllocHGlobal(idBytes.Length);
+        Marshal.Copy(idBytes, 0, idPtr, idBytes.Length);
+
+        try
+        {
+            var info = new CF_PLACEHOLDER_CREATE_INFO
+            {
+                RelativeFileName = fileName,
+                FsMetadata = new CF_FS_METADATA
+                {
+                    BasicInfo = new FILE_BASIC_INFO
+                    {
+                        FileAttributes = 0x20 // FILE_ATTRIBUTE_ARCHIVE
+                    },
+                    FileSize = size
+                },
+                FileIdentity = idPtr,
+                FileIdentityLength = (uint)idBytes.Length,
+                Flags = CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC,
+                Result = 0,
+                CreateUsn = 0
+            };
+
+            var placeholderArray = new CF_PLACEHOLDER_CREATE_INFO[] { info };
+            uint entriesProcessed;
+            int hr = CfCreatePlaceholders(parentDir, placeholderArray, 1, 0, out entriesProcessed);
+
+            if (hr == 0 && placeholderArray[0].Result == 0)
+            {
+                return true;
+            }
+            // 0x800700B7 is ERROR_ALREADY_EXISTS (already present placeholder)
+            uint uHr = (uint)hr;
+            uint uRes = (uint)placeholderArray[0].Result;
+            if (uHr == 0x800700B7 || uRes == 0x800700B7)
+            {
+                return true;
+            }
+            return false;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(idPtr);
+        }
     }
 
     private static void OnFetchData(IntPtr callbackInfoPtr, IntPtr callbackParamsPtr)
@@ -276,5 +440,6 @@ public class GoatDaemon
 
     private static void OnCancelFetchData(IntPtr callbackInfoPtr, IntPtr callbackParamsPtr)
     {
+        Console.WriteLine("[*] Hydration cancelled by Windows Shell");
     }
 }
