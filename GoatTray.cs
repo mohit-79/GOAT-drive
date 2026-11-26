@@ -66,6 +66,17 @@ public class GoatTray : Form
     private Label _lblEmail;
     private Label _lblQuota;
     private ProgressBar _quotaBar;
+    private Label _lblTitle;
+    private Label _lblStatus;
+    private Panel _headerPanel;
+
+    // Easter Egg State
+    private List<Keys> _konamiSequence = new List<Keys>();
+    private int _titleClickCount = 0;
+    private DateTime _lastTitleClick = DateTime.MinValue;
+    private int _quotaHeaderClicks = 0;
+    private bool _infiniteStorageToggled = false;
+    private string _savedQuotaText = "";
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -100,6 +111,8 @@ public class GoatTray : Form
         this.BackColor = Color.FromArgb(32, 33, 36);
         this.ForeColor = Color.White;
         this.TopMost = true;
+        this.KeyPreview = true;
+        this.KeyDown += OnTrayKeyDown;
 
         // Auto-start Menu Item
         _menuAutoStart = new ToolStripMenuItem("🚀 Start on Windows Sign-in");
@@ -131,6 +144,27 @@ public class GoatTray : Form
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add("❌ Exit Goat Drive", null, (s, e) => ExitApplication());
 
+        // Easter Egg: Shift + Right Click triggers OneDrive Roast option in menu
+        _trayMenu.Opening += (s, e) =>
+        {
+            if ((Control.ModifierKeys & Keys.Shift) != 0)
+            {
+                if (!_trayMenu.Items.ContainsKey("OneDriveRoast"))
+                {
+                    var roastItem = new ToolStripMenuItem("🐑 Compare with OneDrive...") { Name = "OneDriveRoast" };
+                    roastItem.Click += (s2, e2) => EasterEggs.ShowOneDriveRoast();
+                    _trayMenu.Items.Insert(0, roastItem);
+                }
+            }
+            else
+            {
+                if (_trayMenu.Items.ContainsKey("OneDriveRoast"))
+                {
+                    _trayMenu.Items.RemoveByKey("OneDriveRoast");
+                }
+            }
+        };
+
         // Tray Icon
         string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "goat.ico");
         Icon appIcon = File.Exists(iconPath) ? new Icon(iconPath) : SystemIcons.Application;
@@ -149,23 +183,48 @@ public class GoatTray : Form
         };
 
         // 1. Header
-        var header = new Panel
+        _headerPanel = new Panel
         {
             Dock = DockStyle.Top,
             Height = 65,
             BackColor = Color.FromArgb(24, 25, 27)
         };
 
-        var lblTitle = new Label
+        _lblTitle = new Label
         {
             Text = "🐐 Goat Drive",
             Font = new Font("Segoe UI", 13, FontStyle.Bold),
             ForeColor = Color.White,
             AutoSize = true,
-            Location = new Point(16, 10)
+            Location = new Point(16, 10),
+            Cursor = Cursors.Hand
+        };
+        // Easter Egg 1: Screaming Goat Bleat on triple-clicking logo
+        _lblTitle.Click += (s, e) =>
+        {
+            if ((DateTime.Now - _lastTitleClick).TotalSeconds > 1.5) _titleClickCount = 0;
+            _lastTitleClick = DateTime.Now;
+            _titleClickCount++;
+            if (_titleClickCount >= 3)
+            {
+                _titleClickCount = 0;
+                EasterEggs.PlayGoatBleat();
+                string orig = _lblTitle.Text;
+                _lblTitle.Text = "🐐 BAAAH! (G.O.A.T.)";
+                _lblTitle.ForeColor = Color.FromArgb(255, 215, 0);
+                var t = new System.Windows.Forms.Timer { Interval = 2500 };
+                t.Tick += (s2, e2) =>
+                {
+                    _lblTitle.Text = orig;
+                    _lblTitle.ForeColor = Color.White;
+                    t.Stop();
+                    t.Dispose();
+                };
+                t.Start();
+            }
         };
 
-        var lblStatus = new Label
+        _lblStatus = new Label
         {
             Text = "● Synced with Google Drive",
             Font = new Font("Segoe UI", 9, FontStyle.Regular),
@@ -174,9 +233,9 @@ public class GoatTray : Form
             Location = new Point(18, 38)
         };
 
-        header.Controls.Add(lblTitle);
-        header.Controls.Add(lblStatus);
-        this.Controls.Add(header);
+        _headerPanel.Controls.Add(_lblTitle);
+        _headerPanel.Controls.Add(_lblStatus);
+        this.Controls.Add(_headerPanel);
 
         // 2. Account Card
         var accountCard = new Panel
@@ -222,7 +281,21 @@ public class GoatTray : Form
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
             ForeColor = Color.FromArgb(200, 205, 210),
             AutoSize = true,
-            Location = new Point(12, 10)
+            Location = new Point(12, 10),
+            Cursor = Cursors.Hand
+        };
+        // Easter Egg 6: 5 clicks on Quota Header launches ASCII Goat Jumper Game!
+        lblQuotaHeader.Click += (s, e) =>
+        {
+            _quotaHeaderClicks++;
+            if (_quotaHeaderClicks >= 5)
+            {
+                _quotaHeaderClicks = 0;
+                using (var game = new GoatJumperGameForm())
+                {
+                    game.ShowDialog();
+                }
+            }
         };
 
         _lblQuota = new Label
@@ -231,16 +304,21 @@ public class GoatTray : Form
             Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
             ForeColor = Color.FromArgb(220, 225, 230),
             AutoSize = true,
-            Location = new Point(12, 32)
+            Location = new Point(12, 32),
+            Cursor = Cursors.Hand
         };
+        // Easter Egg 5: Ctrl + Click on Quota toggles Infinite Cosmic Storage flex
+        _lblQuota.Click += (s, e) => ToggleInfiniteStorage();
 
         _quotaBar = new ProgressBar
         {
             Location = new Point(12, 56),
             Size = new Size(306, 16),
             Value = 6,
-            Maximum = 100
+            Maximum = 100,
+            Cursor = Cursors.Hand
         };
+        _quotaBar.Click += (s, e) => ToggleInfiniteStorage();
 
         quotaCard.Controls.Add(lblQuotaHeader);
         quotaCard.Controls.Add(_lblQuota);
@@ -316,6 +394,66 @@ public class GoatTray : Form
 
         // Close on losing focus
         this.Deactivate += (s, e) => { HideFlyout(); };
+    }
+
+    // Easter Egg 2: Konami Code Handler (Up, Up, Down, Down, Left, Right, Left, Right, B, A)
+    private void OnTrayKeyDown(object sender, KeyEventArgs e)
+    {
+        var target = new Keys[] { Keys.Up, Keys.Up, Keys.Down, Keys.Down, Keys.Left, Keys.Right, Keys.Left, Keys.Right, Keys.B, Keys.A };
+        _konamiSequence.Add(e.KeyCode);
+        if (_konamiSequence.Count > target.Length) _konamiSequence.RemoveAt(0);
+
+        if (_konamiSequence.Count == target.Length)
+        {
+            bool matched = true;
+            for (int i = 0; i < target.Length; i++)
+            {
+                if (_konamiSequence[i] != target[i]) { matched = false; break; }
+            }
+            if (matched)
+            {
+                _konamiSequence.Clear();
+                TriggerGoldenGoatMode();
+            }
+        }
+    }
+
+    private void TriggerGoldenGoatMode()
+    {
+        try { System.Media.SystemSounds.Exclamation.Play(); } catch {}
+        if (_headerPanel != null) _headerPanel.BackColor = Color.FromArgb(218, 165, 32);
+        _lblTitle.Text = "👑 GOAT DRIVE: SUPREME GOLD";
+        _lblTitle.ForeColor = Color.FromArgb(255, 235, 59);
+        _lblStatus.Text = "● Status: Godlike Sync Speed Active (VIP)";
+        _lblStatus.ForeColor = Color.FromArgb(255, 215, 0);
+        _lblName.Text = "👑 Mohit Harjani (G.O.A.T. VIP)";
+        _lblName.ForeColor = Color.FromArgb(255, 215, 0);
+        this.BackColor = Color.FromArgb(26, 23, 16);
+
+        MessageBox.Show(
+            "🏆 GOLDEN G.O.A.T. MODE UNLOCKED! 🏆\n\nYou entered the legendary Konami Code.\nStatus: Maximum Sync Velocity Active.\nRAM Overhead: Still lighter than OneDrive.",
+            "Goat Drive Supreme Edition",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information
+        );
+    }
+
+    private void ToggleInfiniteStorage()
+    {
+        if ((Control.ModifierKeys & Keys.Control) != 0 || (Control.ModifierKeys & Keys.Alt) != 0)
+        {
+            _infiniteStorageToggled = !_infiniteStorageToggled;
+            if (_infiniteStorageToggled)
+            {
+                _savedQuotaText = _lblQuota.Text;
+                _lblQuota.Text = "9,999,999 TB of 10,000,000 TB used (0.0001%) 🌌";
+                _quotaBar.Value = 1;
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(_savedQuotaText)) _lblQuota.Text = _savedQuotaText;
+            }
+        }
     }
 
     private Button CreateButton(string text, Point loc, Size size, Color bg)
@@ -455,7 +593,7 @@ public class GoatTray : Form
                         if (!string.IsNullOrEmpty(name)) _lblName.Text = name;
                         if (!string.IsNullOrEmpty(email)) _lblEmail.Text = email;
 
-                        if (limit > 0)
+                        if (limit > 0 && !_infiniteStorageToggled)
                         {
                             double usedGb = (double)usage / (1024 * 1024 * 1024);
                             double limitGb = (double)limit / (1024 * 1024 * 1024);
@@ -514,6 +652,223 @@ public class GoatTray : Form
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.Run(new GoatTray());
+    }
+}
+
+// ========================================================================
+// EASTER EGGS HELPER CLASS
+// ========================================================================
+public static class EasterEggs
+{
+    // Synthesizes a real wobbling goat bleat in memory!
+    public static void PlayGoatBleat()
+    {
+        ThreadPool.QueueUserWorkItem((s) =>
+        {
+            try
+            {
+                int sampleRate = 8000;
+                double duration = 0.85;
+                int numSamples = (int)(sampleRate * duration);
+                byte[] pcm = new byte[numSamples];
+                for (int i = 0; i < numSamples; i++)
+                {
+                    double t = (double)i / sampleRate;
+                    // Frequency modulation wobbles like a real goat
+                    double freq = 290 + 55 * Math.Sin(2 * Math.PI * 10 * t);
+                    double val = Math.Sin(2 * Math.PI * freq * t);
+                    // Tremolo amplitude modulation
+                    val *= (0.7 + 0.3 * Math.Sin(2 * Math.PI * 18 * t));
+                    pcm[i] = (byte)(128 + 120 * val);
+                }
+                using (var ms = new MemoryStream())
+                using (var bw = new BinaryWriter(ms))
+                {
+                    bw.Write(Encoding.ASCII.GetBytes("RIFF"));
+                    bw.Write(36 + pcm.Length);
+                    bw.Write(Encoding.ASCII.GetBytes("WAVE"));
+                    bw.Write(Encoding.ASCII.GetBytes("fmt "));
+                    bw.Write(16);
+                    bw.Write((short)1); // PCM
+                    bw.Write((short)1); // Mono
+                    bw.Write(sampleRate);
+                    bw.Write(sampleRate);
+                    bw.Write((short)1);
+                    bw.Write((short)8);
+                    bw.Write(Encoding.ASCII.GetBytes("data"));
+                    bw.Write(pcm.Length);
+                    bw.Write(pcm);
+                    ms.Position = 0;
+                    using (var sp = new System.Media.SoundPlayer(ms))
+                    {
+                        sp.PlaySync();
+                    }
+                }
+            }
+            catch {}
+        });
+    }
+
+    public static void ShowOneDriveRoast()
+    {
+        MessageBox.Show(
+            "🐑 GOAT DRIVE VS MICROSOFT ONEDRIVE BENCHMARK:\n\n" +
+            "• RAM Usage: Goat Drive (18 MB) vs OneDrive (450 MB)\n" +
+            "• Attitude: Goat Drive (🐐 Chill) vs OneDrive (Annoying personal vault popups)\n" +
+            "• Zero-Byte Hydration: Handled natively in kernel via cldapi.dll\n" +
+            "• Verdict: There is only one G.O.A.T. 🐐🔥",
+            "Goat Drive vs OneDrive",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information
+        );
+    }
+
+    public static void ShowMostWantedEasterEgg()
+    {
+        try { System.Media.SystemSounds.Beep.Play(); } catch {}
+        MessageBox.Show(
+            "🚨 BLACKLIST #1: GOAT DRIVE DETECTED! 🚨\n\n" +
+            "• Vehicle: BMW M3 GTR (Sync Edition 🏎️💨)\n" +
+            "• Bounty: $10,000,000\n" +
+            "• Heat Level: 5 (Maximum Cloud Sync Speed)\n" +
+            "• Status: Evading Microsoft OneDrive patrols at 220 MPH!",
+            "Need for Speed: Most Wanted (Goat Edition)",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Warning
+        );
+    }
+}
+
+// ========================================================================
+// RETRO ARCADE MINI-GAME: GOAT JUMPER
+// ========================================================================
+public class GoatJumperGameForm : Form
+{
+    private System.Windows.Forms.Timer _gameTimer;
+    private int _goatY = 130;
+    private int _goatX = 40;
+    private double _velocityY = 0;
+    private bool _isJumping = false;
+    private int _cloudX = 380;
+    private int _score = 0;
+    private bool _gameOver = false;
+
+    public GoatJumperGameForm()
+    {
+        this.Text = "🐐 Goat Jumper Arcade (Space to Jump!)";
+        this.Size = new Size(420, 240);
+        this.FormBorderStyle = FormBorderStyle.FixedDialog;
+        this.MaximizeBox = false;
+        this.MinimizeBox = false;
+        this.StartPosition = FormStartPosition.CenterScreen;
+        this.BackColor = Color.FromArgb(20, 22, 25);
+        this.DoubleBuffered = true;
+        this.KeyPreview = true;
+
+        this.KeyDown += (s, e) =>
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Up)
+            {
+                if (_gameOver)
+                {
+                    _gameOver = false;
+                    _score = 0;
+                    _cloudX = 380;
+                    _goatY = 130;
+                    _velocityY = 0;
+                    _isJumping = false;
+                }
+                else if (!_isJumping)
+                {
+                    _velocityY = -11;
+                    _isJumping = true;
+                }
+            }
+        };
+
+        _gameTimer = new System.Windows.Forms.Timer();
+        _gameTimer.Interval = 33; // ~30 fps
+        _gameTimer.Tick += GameLoop;
+        _gameTimer.Start();
+
+        this.FormClosing += (s, e) => { _gameTimer.Stop(); _gameTimer.Dispose(); };
+    }
+
+    private void GameLoop(object sender, EventArgs e)
+    {
+        if (!_gameOver)
+        {
+            // Physics
+            if (_isJumping)
+            {
+                _goatY += (int)_velocityY;
+                _velocityY += 1.2; // gravity
+                if (_goatY >= 130)
+                {
+                    _goatY = 130;
+                    _isJumping = false;
+                    _velocityY = 0;
+                }
+            }
+
+            // Move cloud obstacle
+            _cloudX -= 7;
+            if (_cloudX < -40)
+            {
+                _cloudX = 400;
+                _score += 10;
+            }
+
+            // Collision check
+            if (_cloudX >= _goatX && _cloudX <= _goatX + 25 && _goatY >= 115)
+            {
+                _gameOver = true;
+                try { System.Media.SystemSounds.Hand.Play(); } catch {}
+            }
+        }
+
+        this.Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+
+        // Ground line
+        using (var groundPen = new Pen(Color.FromArgb(52, 168, 83), 3))
+        {
+            g.DrawLine(groundPen, 0, 160, 420, 160);
+        }
+
+        // Draw Score
+        using (var f = new Font("Segoe UI", 9.5f, FontStyle.Bold))
+        using (var b = new SolidBrush(Color.White))
+        {
+            g.DrawString("Score: " + _score, f, b, 15, 12);
+            g.DrawString("Jump over OneDrive clouds! [SPACEBAR]", new Font("Segoe UI", 8f), new SolidBrush(Color.FromArgb(160, 165, 170)), 150, 14);
+        }
+
+        // Draw Goat
+        using (var f = new Font("Segoe UI Emoji", 18f))
+        {
+            g.DrawString("🐐", f, Brushes.White, _goatX, _goatY - 10);
+        }
+
+        // Draw OneDrive Cloud Obstacle
+        using (var f = new Font("Segoe UI Emoji", 16f))
+        {
+            g.DrawString("☁️", f, Brushes.White, _cloudX, 130);
+        }
+
+        if (_gameOver)
+        {
+            using (var f = new Font("Segoe UI", 12f, FontStyle.Bold))
+            using (var b = new SolidBrush(Color.FromArgb(234, 67, 53)))
+            {
+                g.DrawString("GAME OVER! Press SPACEBAR to retry.", f, b, 60, 70);
+            }
+        }
     }
 }
 
@@ -643,8 +998,11 @@ public class FolderSyncForm : Form
             Font = new Font("Segoe UI", 9f, FontStyle.Bold),
             ForeColor = Color.FromArgb(220, 225, 230),
             AutoSize = true,
-            Location = new Point(15, 10)
+            Location = new Point(15, 10),
+            Cursor = Cursors.Hand
         };
+        // Easter Egg 4: Double-clicking custom folders triggers NFS Most Wanted Blacklist!
+        lblCustom.DoubleClick += (s, e) => EasterEggs.ShowMostWantedEasterEgg();
         pnlCustom.Controls.Add(lblCustom);
 
         _lstCustomFolders = new ListBox
@@ -656,6 +1014,7 @@ public class FolderSyncForm : Form
             BorderStyle = BorderStyle.FixedSingle,
             Font = new Font("Segoe UI", 9f, FontStyle.Regular)
         };
+        _lstCustomFolders.DoubleClick += (s, e) => EasterEggs.ShowMostWantedEasterEgg();
         pnlCustom.Controls.Add(_lstCustomFolders);
 
         var btnAddFolder = new Button
@@ -1235,7 +1594,6 @@ public class CloudRestoreForm : Form
             return;
         }
 
-        // Get selected folder objects
         int selectedDevIdx = _cmbDevices.SelectedIndex;
         DeviceBackupProfile selectedProfile = null;
         int idx = 0;
@@ -1294,7 +1652,6 @@ public class CloudRestoreForm : Form
                     }
                     else
                     {
-                        // Check if original drive exists
                         string root = Path.GetPathRoot(folderEntry.OriginalPath);
                         if (!string.IsNullOrEmpty(root) && Directory.Exists(root))
                         {
