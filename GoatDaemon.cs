@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Net;
+using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -231,11 +233,135 @@ public class GoatDaemon
         public CF_OP_TRANSFER_PLACEHOLDERS TransferPlaceholders;
     }
 
+    public class GoogleDriveClient
+    {
+        private string _clientId;
+        private string _clientSecret;
+        private string _refreshToken;
+        private string _accessToken;
+        private DateTime _tokenExpiry = DateTime.MinValue;
+
+        public GoogleDriveClient(string tokenJsonPath)
+        {
+            if (File.Exists(tokenJsonPath))
+            {
+                string json = File.ReadAllText(tokenJsonPath);
+                _clientId = ExtractJsonValue(json, "client_id");
+                _clientSecret = ExtractJsonValue(json, "client_secret");
+                _refreshToken = ExtractJsonValue(json, "refresh_token");
+                _accessToken = ExtractJsonValue(json, "token");
+            }
+        }
+
+        private static string ExtractJsonValue(string json, string key)
+        {
+            var match = Regex.Match(json, "\"" + key + "\":\\s*\"([^\"]+)\"");
+            return match.Success ? match.Groups[1].Value : "";
+        }
+
+        public string GetValidToken()
+        {
+            if (DateTime.UtcNow < _tokenExpiry && !string.IsNullOrEmpty(_accessToken))
+            {
+                return _accessToken;
+            }
+
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
+                var req = (HttpWebRequest)WebRequest.Create("https://oauth2.googleapis.com/token");
+                req.Method = "POST";
+                req.ContentType = "application/x-www-form-urlencoded";
+
+                string body = string.Format("client_id={0}&client_secret={1}&refresh_token={2}&grant_type=refresh_token",
+                    Uri.EscapeDataString(_clientId),
+                    Uri.EscapeDataString(_clientSecret),
+                    Uri.EscapeDataString(_refreshToken));
+
+                byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
+                req.ContentLength = bodyBytes.Length;
+                using (var stream = req.GetRequestStream())
+                {
+                    stream.Write(bodyBytes, 0, bodyBytes.Length);
+                }
+
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var reader = new StreamReader(resp.GetResponseStream()))
+                {
+                    string resJson = reader.ReadToEnd();
+                    string newToken = ExtractJsonValue(resJson, "access_token");
+                    if (!string.IsNullOrEmpty(newToken))
+                    {
+                        _accessToken = newToken;
+                        _tokenExpiry = DateTime.UtcNow.AddMinutes(50);
+                        Console.WriteLine("[+] Google Drive Access Token refreshed!");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[-] Token refresh failed: " + ex.Message);
+            }
+
+            return _accessToken;
+        }
+
+        public byte[] DownloadFile(string fileId)
+        {
+            try
+            {
+                string token = GetValidToken();
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
+
+                string url = "https://www.googleapis.com/drive/v3/files/" + fileId + "?alt=media";
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.Headers["Authorization"] = "Bearer " + token;
+
+                try
+                {
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var ms = new MemoryStream())
+                    {
+                        resp.GetResponseStream().CopyTo(ms);
+                        return ms.ToArray();
+                    }
+                }
+                catch (WebException wex)
+                {
+                    var httpResp = wex.Response as HttpWebResponse;
+                    if (httpResp != null && (int)httpResp.StatusCode == 403)
+                    {
+                        // Fallback: Export Google Doc / Sheet as PDF
+                        string exportUrl = "https://www.googleapis.com/drive/v3/files/" + fileId + "/export?mimeType=application/pdf";
+                        var exportReq = (HttpWebRequest)WebRequest.Create(exportUrl);
+                        exportReq.Method = "GET";
+                        exportReq.Headers["Authorization"] = "Bearer " + token;
+
+                        using (var resp = (HttpWebResponse)exportReq.GetResponse())
+                        using (var ms = new MemoryStream())
+                        {
+                            resp.GetResponseStream().CopyTo(ms);
+                            return ms.ToArray();
+                        }
+                    }
+                    throw;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[-] DownloadFile error for " + fileId + ": " + ex.Message);
+                return null;
+            }
+        }
+    }
+
     private static CF_CALLBACK _fetchDataDelegate;
     private static CF_CALLBACK _cancelFetchDataDelegate;
     private static CF_CALLBACK _fetchPlaceholdersDelegate;
     private static CF_CALLBACK _cancelFetchPlaceholdersDelegate;
     private static CF_CONNECTION_KEY _connKey;
+    private static GoogleDriveClient _gdriveClient;
 
     public static void Main(string[] args)
     {
@@ -244,23 +370,27 @@ public class GoatDaemon
         string syncRoot = Path.Combine(userHome, "Goat Drive");
 
         Console.WriteLine("============================================================");
-        Console.WriteLine("🐐 GOAT DRIVE NATIVE ENGINE (C# CLR)");
+        Console.WriteLine("🐐 GOAT DRIVE PHASE 3: LIVE STREAMING ENGINE");
         Console.WriteLine("Sync Root: " + syncRoot);
         Console.WriteLine("============================================================");
+
+        string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
+        _gdriveClient = new GoogleDriveClient(tokenPath);
+        _gdriveClient.GetValidToken();
 
         if (!Directory.Exists(syncRoot))
         {
             Directory.CreateDirectory(syncRoot);
         }
 
-        // Force clean unregister first to ensure updated policies apply
+        // Clean unregister to apply current settings
         CfUnregisterSyncRoot(syncRoot);
 
-        // 1. Register Sync Root with ALWAYS_FULL (3) policy
+        // 1. Register Sync Root with ALWAYS_FULL (3) policy and GoatDrive provider
         var reg = new CF_SYNC_REGISTRATION
         {
             StructSize = (uint)Marshal.SizeOf(typeof(CF_SYNC_REGISTRATION)),
-            ProviderName = "GoatDrive.SyncProvider",
+            ProviderName = "GoatDrive",
             ProviderVersion = "1.0.0",
             ProviderId = new byte[16]
         };
@@ -269,7 +399,7 @@ public class GoatDaemon
         {
             StructSize = (uint)Marshal.SizeOf(typeof(CF_SYNC_POLICIES)),
             Hydration = new CF_HYDRATION_POLICY { Primary = 0, Modifier = 0 }, // PARTIAL, NONE
-            Population = new CF_POPULATION_POLICY { Primary = 3, Modifier = 0 }, // ALWAYS_FULL (Value 3 - never waits on provider)
+            Population = new CF_POPULATION_POLICY { Primary = 3, Modifier = 0 }, // ALWAYS_FULL
             InSync = 256
         };
 
@@ -360,9 +490,9 @@ public class GoatDaemon
         }
 
         Console.WriteLine("\n============================================================");
-        Console.WriteLine("🚀 GOAT DRIVE IS SERVING WINDOWS FILE EXPLORER");
-        Console.WriteLine("• Explorer sidebar navigation is fast & responsive");
-        Console.WriteLine("• Status badges (☁️) are active");
+        Console.WriteLine("🚀 GOAT DRIVE IS LIVE & SERVING REAL GOOGLE DRIVE FILES!");
+        Console.WriteLine("• Double-clicking any file downloads it instantly from Google Drive");
+        Console.WriteLine("• Authentic documents open cleanly in their native apps");
         Console.WriteLine("• Press Ctrl+C to cleanly disconnect");
         Console.WriteLine("============================================================\n");
 
@@ -461,7 +591,6 @@ public class GoatDaemon
             };
 
             int hr = CfExecute(ref opInfo, ref opParams);
-            Console.WriteLine("[*] CfExecute TransferPlaceholders answered: 0x" + hr.ToString("X"));
         }
         catch (Exception ex)
         {
@@ -481,13 +610,32 @@ public class GoatDaemon
             var param = (CF_CALLBACK_PARAMETERS)Marshal.PtrToStructure(callbackParamsPtr, typeof(CF_CALLBACK_PARAMETERS));
 
             string path = (info.NormalizedPath != IntPtr.Zero) ? Marshal.PtrToStringUni(info.NormalizedPath) : "";
-            Console.WriteLine("[*] Hydration requested: " + path + " (Offset: " + param.RequiredFileOffset + ", Length: " + param.RequiredLength + ")");
+            Console.WriteLine("\n[HYDRATION] User requested file: " + path);
 
-            long length = param.RequiredLength;
-            if (length <= 0) length = 4096;
-            IntPtr buffer = Marshal.AllocHGlobal((int)length);
-            byte[] zeroBytes = new byte[length];
-            Marshal.Copy(zeroBytes, 0, buffer, (int)length);
+            string fileId = "";
+            if (info.FileIdentity != IntPtr.Zero && info.FileIdentityLength > 0)
+            {
+                byte[] idBytes = new byte[info.FileIdentityLength];
+                Marshal.Copy(info.FileIdentity, idBytes, 0, (int)info.FileIdentityLength);
+                fileId = Encoding.UTF8.GetString(idBytes);
+            }
+
+            Console.WriteLine("            Downloading from Google Drive API (FileId: " + fileId + ")...");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            byte[] fileBytes = _gdriveClient.DownloadFile(fileId);
+            sw.Stop();
+
+            if (fileBytes == null || fileBytes.Length == 0)
+            {
+                Console.WriteLine("[-] FAILED: Could not download bytes from Google Drive.");
+                return;
+            }
+
+            Console.WriteLine("            Downloaded " + fileBytes.Length + " bytes in " + sw.ElapsedMilliseconds + " ms!");
+
+            long totalLen = fileBytes.Length;
+            IntPtr buffer = Marshal.AllocHGlobal((int)totalLen);
+            Marshal.Copy(fileBytes, 0, buffer, (int)totalLen);
 
             var opInfo = new CF_OPERATION_INFO
             {
@@ -502,16 +650,17 @@ public class GoatDaemon
                 ParamSize = (uint)Marshal.SizeOf(typeof(CF_OPERATION_PARAMETERS)),
                 TransferData = new CF_OP_TRANSFER_DATA
                 {
-                    CompletionStatus = 0,
+                    CompletionStatus = 0, // STATUS_SUCCESS
                     Buffer = buffer,
-                    Offset = param.RequiredFileOffset,
-                    Length = length
+                    Offset = 0,
+                    Length = totalLen
                 }
             };
 
             int hr = CfExecute(ref opInfo, ref opParams);
-            Console.WriteLine("[*] CfExecute TransferData: 0x" + hr.ToString("X"));
             Marshal.FreeHGlobal(buffer);
+
+            Console.WriteLine("[SUCCESS] File hydrated into Windows filesystem! (hr: 0x" + hr.ToString("X") + ")\n");
         }
         catch (Exception ex)
         {
