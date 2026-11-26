@@ -1,6 +1,8 @@
-{
+﻿{
   "desktop": false,
   "documents": false,
   "pictures": false,
-  "customFolders": []
+  "customFolders": [
+    "C:\\Users\\mohit\\OneDrive\\Desktop"
+  ]
 }
