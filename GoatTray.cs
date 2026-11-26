@@ -834,19 +834,19 @@ public class FolderSyncForm : Form
 
                     if (_chkDesktop.Checked)
                     {
-                        string id = client.FindFile("Desktop", "root");
+                        string id = client.FindFile("Desktop");
                         if (string.IsNullOrEmpty(id)) id = client.CreateFolder("Desktop", "root");
                         list.Add(new CloudFolderEntry { Name = "Desktop", OriginalPath = Path.Combine(userHome, "Desktop"), CloudFolderId = id, Type = "Desktop" });
                     }
                     if (_chkDocuments.Checked)
                     {
-                        string id = client.FindFile("Documents", "root");
+                        string id = client.FindFile("Documents");
                         if (string.IsNullOrEmpty(id)) id = client.CreateFolder("Documents", "root");
                         list.Add(new CloudFolderEntry { Name = "Documents", OriginalPath = Path.Combine(userHome, "Documents"), CloudFolderId = id, Type = "Documents" });
                     }
                     if (_chkPictures.Checked)
                     {
-                        string id = client.FindFile("Pictures", "root");
+                        string id = client.FindFile("Pictures");
                         if (string.IsNullOrEmpty(id)) id = client.CreateFolder("Pictures", "root");
                         list.Add(new CloudFolderEntry { Name = "Pictures", OriginalPath = Path.Combine(userHome, "Pictures"), CloudFolderId = id, Type = "Pictures" });
                     }
@@ -856,7 +856,7 @@ public class FolderSyncForm : Form
                         string fName = Path.GetFileName(orig.TrimEnd('\\', '/'));
                         if (!string.IsNullOrEmpty(fName))
                         {
-                            string id = client.FindFile(fName, "root");
+                            string id = client.FindFile(fName);
                             if (string.IsNullOrEmpty(id)) id = client.CreateFolder(fName, "root");
                             list.Add(new CloudFolderEntry { Name = fName, OriginalPath = orig, CloudFolderId = id, Type = "Custom" });
                         }
@@ -908,7 +908,7 @@ public class CloudRestoreForm : Form
         string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
         _client = new GoogleDriveClient(tokenPath);
         InitializeComponent();
-        LoadCloudProfilesAsync();
+        this.Shown += (s, e) => LoadCloudProfilesAsync();
     }
 
     private void InitializeComponent()
@@ -966,7 +966,7 @@ public class CloudRestoreForm : Form
         _cmbDevices = new ComboBox
         {
             Location = new Point(20, 116),
-            Size = new Size(520, 26),
+            Size = new Size(415, 26),
             DropDownStyle = ComboBoxStyle.DropDownList,
             BackColor = Color.FromArgb(45, 47, 50),
             ForeColor = Color.White,
@@ -974,6 +974,21 @@ public class CloudRestoreForm : Form
         };
         _cmbDevices.SelectedIndexChanged += (s, e) => OnDeviceSelected();
         this.Controls.Add(_cmbDevices);
+
+        var btnRefreshDev = new Button
+        {
+            Text = "🔄 Refresh",
+            Location = new Point(445, 115),
+            Size = new Size(95, 28),
+            BackColor = Color.FromArgb(60, 64, 67),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+        btnRefreshDev.FlatAppearance.BorderSize = 0;
+        btnRefreshDev.Click += (s, e) => LoadCloudProfilesAsync();
+        this.Controls.Add(btnRefreshDev);
 
         // 3. Folders Checked List Box Card
         var lblFolders = new Label
@@ -1132,18 +1147,22 @@ public class CloudRestoreForm : Form
 
     private void LoadCloudProfilesAsync()
     {
+        _lblStatus.Text = "Connecting to Google Drive to query backup profiles...";
+        _cmbDevices.Items.Clear();
+        _clbFolders.Items.Clear();
+
         ThreadPool.QueueUserWorkItem((s) =>
         {
             try
             {
                 _deviceProfiles = CloudBackupManifestManager.LoadFromCloud(_client);
 
-                this.BeginInvoke(new MethodInvoker(delegate
+                MethodInvoker action = delegate
                 {
                     _cmbDevices.Items.Clear();
                     if (_deviceProfiles.Count == 0)
                     {
-                        _lblStatus.Text = "No cloud device profiles found yet. Start sync on any device to create one.";
+                        _lblStatus.Text = "No cloud device profiles found. Sync folders on any device first.";
                         return;
                     }
 
@@ -1158,14 +1177,24 @@ public class CloudRestoreForm : Form
                         _cmbDevices.SelectedIndex = 0;
                         _lblStatus.Text = "Select folders and destination, then click 'Start Download & Restore'.";
                     }
-                }));
+                };
+
+                if (this.IsHandleCreated)
+                {
+                    this.BeginInvoke(action);
+                }
             }
             catch (Exception ex)
             {
-                this.BeginInvoke(new MethodInvoker(delegate
+                MethodInvoker errAction = delegate
                 {
-                    _lblStatus.Text = "Failed to load cloud profiles: " + ex.Message;
-                }));
+                    _lblStatus.Text = "Error: " + ex.Message;
+                };
+
+                if (this.IsHandleCreated)
+                {
+                    this.BeginInvoke(errAction);
+                }
             }
         });
     }

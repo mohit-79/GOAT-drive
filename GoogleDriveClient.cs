@@ -148,7 +148,7 @@ public class GoogleDriveClient
         }
     }
 
-    public string CreateFolder(string folderName, string parentId)
+    public string CreateFolder(string folderName, string parentId = "root")
     {
         try
         {
@@ -188,7 +188,7 @@ public class GoogleDriveClient
         }
     }
 
-    public string UploadFile(string filePath, string parentId)
+    public string UploadFile(string filePath, string parentId = "root")
     {
         try
         {
@@ -288,13 +288,17 @@ public class GoogleDriveClient
         }
     }
 
-    public string FindFile(string fileName, string parentId = "root")
+    public string FindFile(string fileName, string parentId = null)
     {
         try
         {
             string token = GetValidToken();
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
-            string query = string.Format("name = '{0}' and '{1}' in parents and trashed = false", fileName.Replace("'", "\\'"), parentId);
+            string query = "name = '" + fileName.Replace("'", "\\'") + "' and trashed = false";
+            if (!string.IsNullOrEmpty(parentId) && parentId != "root")
+            {
+                query += " and '" + parentId + "' in parents";
+            }
             string url = "https://www.googleapis.com/drive/v3/files?q=" + Uri.EscapeDataString(query) + "&fields=files(id,name)";
             var req = (HttpWebRequest)WebRequest.Create(url);
             req.Headers["Authorization"] = "Bearer " + token;
@@ -316,7 +320,7 @@ public class GoogleDriveClient
         return Encoding.UTF8.GetString(bytes);
     }
 
-    public bool SaveTextFileContent(string fileName, string textContent, string parentId = "root")
+    public bool SaveTextFileContent(string fileName, string textContent)
     {
         try
         {
@@ -324,60 +328,56 @@ public class GoogleDriveClient
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
             byte[] data = Encoding.UTF8.GetBytes(textContent);
 
-            string existingId = FindFile(fileName, parentId);
+            string existingId = FindFile(fileName);
             if (!string.IsNullOrEmpty(existingId))
             {
-                // Update via PATCH
-                var initReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/upload/drive/v3/files/" + existingId + "?uploadType=resumable");
-                initReq.Method = "PATCH";
-                initReq.Headers["Authorization"] = "Bearer " + token;
-                initReq.ContentType = "application/json; charset=UTF-8";
-                initReq.ContentLength = 0;
-
-                string uploadUri = "";
-                using (var resp = (HttpWebResponse)initReq.GetResponse())
-                {
-                    uploadUri = resp.Headers["Location"];
-                }
-
-                if (string.IsNullOrEmpty(uploadUri)) return false;
-
-                var putReq = (HttpWebRequest)WebRequest.Create(uploadUri);
-                putReq.Method = "PUT";
-                putReq.ContentLength = data.Length;
-                using (var s = putReq.GetRequestStream()) { s.Write(data, 0, data.Length); }
-                using (var resp = (HttpWebResponse)putReq.GetResponse()) { return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300; }
+                // Simple PATCH upload
+                string url = "https://www.googleapis.com/upload/drive/v3/files/" + existingId + "?uploadType=media";
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "PATCH";
+                req.Headers["Authorization"] = "Bearer " + token;
+                req.ContentType = "application/json; charset=UTF-8";
+                req.ContentLength = data.Length;
+                using (var s = req.GetRequestStream()) { s.Write(data, 0, data.Length); }
+                using (var resp = (HttpWebResponse)req.GetResponse()) { return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300; }
             }
             else
             {
-                // Create via POST
-                var initReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable");
-                initReq.Method = "POST";
-                initReq.Headers["Authorization"] = "Bearer " + token;
-                initReq.ContentType = "application/json; charset=UTF-8";
+                // Multipart POST upload
+                string boundary = "-------" + Guid.NewGuid().ToString("N");
+                string metadata = "{\"name\":\"" + fileName + "\"}";
 
-                string parentPart = (string.IsNullOrEmpty(parentId) || parentId == "root") ? "" : ",\"parents\":[\"" + parentId + "\"]";
-                string metadata = "{\"name\":\"" + fileName + "\"" + parentPart + "}";
-                byte[] metaBytes = Encoding.UTF8.GetBytes(metadata);
-                initReq.ContentLength = metaBytes.Length;
-                using (var s = initReq.GetRequestStream()) { s.Write(metaBytes, 0, metaBytes.Length); }
+                string header = "\r\n--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + metadata +
+                                "\r\n--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n";
+                string footer = "\r\n--" + boundary + "--\r\n";
 
-                string uploadUri = "";
-                using (var resp = (HttpWebResponse)initReq.GetResponse())
+                byte[] headerBytes = Encoding.UTF8.GetBytes(header);
+                byte[] footerBytes = Encoding.UTF8.GetBytes(footer);
+
+                var req = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart");
+                req.Method = "POST";
+                req.Headers["Authorization"] = "Bearer " + token;
+                req.ContentType = "multipart/related; boundary=" + boundary;
+                req.ContentLength = headerBytes.Length + data.Length + footerBytes.Length;
+
+                using (var s = req.GetRequestStream())
                 {
-                    uploadUri = resp.Headers["Location"];
+                    s.Write(headerBytes, 0, headerBytes.Length);
+                    s.Write(data, 0, data.Length);
+                    s.Write(footerBytes, 0, footerBytes.Length);
                 }
 
-                if (string.IsNullOrEmpty(uploadUri)) return false;
-
-                var putReq = (HttpWebRequest)WebRequest.Create(uploadUri);
-                putReq.Method = "PUT";
-                putReq.ContentLength = data.Length;
-                using (var s = putReq.GetRequestStream()) { s.Write(data, 0, data.Length); }
-                using (var resp = (HttpWebResponse)putReq.GetResponse()) { return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300; }
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300;
+                }
             }
         }
-        catch { return false; }
+        catch (Exception ex)
+        {
+            Console.WriteLine("SaveTextFileContent error: " + ex.Message);
+            return false;
+        }
     }
 
     public List<DriveItemInfo> ListFolderContents(string folderId)
@@ -467,7 +467,7 @@ public static class CloudBackupManifestManager
     public static Dictionary<string, DeviceBackupProfile> LoadFromCloud(GoogleDriveClient client)
     {
         var dict = new Dictionary<string, DeviceBackupProfile>(StringComparer.OrdinalIgnoreCase);
-        string fileId = client.FindFile(MANIFEST_FILE_NAME, "root");
+        string fileId = client.FindFile(MANIFEST_FILE_NAME);
         if (string.IsNullOrEmpty(fileId)) return dict;
 
         string json = client.GetTextFileContent(fileId);
@@ -542,6 +542,6 @@ public static class CloudBackupManifestManager
         }
         sb.AppendLine("}");
 
-        return client.SaveTextFileContent(MANIFEST_FILE_NAME, sb.ToString(), "root");
+        return client.SaveTextFileContent(MANIFEST_FILE_NAME, sb.ToString());
     }
 }
