@@ -81,6 +81,9 @@ public class GoatTray : Form
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
     public GoatTray()
     {
         string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -140,28 +143,20 @@ public class GoatTray : Form
         _trayMenu.Items.Add("📥 Restore Folders from Cloud...", null, (s, e) => ShowCloudRestoreDialog());
         _trayMenu.Items.Add("📊 Account & Storage Quota", null, (s, e) => ToggleFlyout());
         _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add("🐑 Compare with OneDrive...", null, (s, e) => EasterEggs.ShowOneDriveRoast());
+        _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add(_menuAutoStart);
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add("❌ Exit Goat Drive", null, (s, e) => ExitApplication());
 
-        // Easter Egg: Shift + Right Click triggers OneDrive Roast option in menu
+        // Easter Egg: Shift + Right Click triggers OneDrive Roast option in menu or pops up directly
         _trayMenu.Opening += (s, e) =>
         {
-            if ((Control.ModifierKeys & Keys.Shift) != 0)
+            bool shiftHeld = (Control.ModifierKeys & Keys.Shift) != 0 || (GetAsyncKeyState(0x10) & 0x8000) != 0;
+            if (shiftHeld)
             {
-                if (!_trayMenu.Items.ContainsKey("OneDriveRoast"))
-                {
-                    var roastItem = new ToolStripMenuItem("🐑 Compare with OneDrive...") { Name = "OneDriveRoast" };
-                    roastItem.Click += (s2, e2) => EasterEggs.ShowOneDriveRoast();
-                    _trayMenu.Items.Insert(0, roastItem);
-                }
-            }
-            else
-            {
-                if (_trayMenu.Items.ContainsKey("OneDriveRoast"))
-                {
-                    _trayMenu.Items.RemoveByKey("OneDriveRoast");
-                }
+                // Immediate Easter Egg popup when holding Shift!
+                EasterEggs.ShowOneDriveRoast();
             }
         };
 
@@ -179,6 +174,10 @@ public class GoatTray : Form
             if (e.Button == MouseButtons.Left)
             {
                 ToggleFlyout();
+            }
+            else if (e.Button == MouseButtons.Middle)
+            {
+                EasterEggs.ShowOneDriveRoast();
             }
         };
 
@@ -230,8 +229,10 @@ public class GoatTray : Form
             Font = new Font("Segoe UI", 9, FontStyle.Regular),
             ForeColor = Color.FromArgb(52, 168, 83),
             AutoSize = true,
-            Location = new Point(18, 38)
+            Location = new Point(18, 38),
+            Cursor = Cursors.Hand
         };
+        _lblStatus.Click += (s, e) => EasterEggs.ShowOneDriveRoast();
 
         _headerPanel.Controls.Add(_lblTitle);
         _headerPanel.Controls.Add(_lblStatus);
@@ -397,10 +398,26 @@ public class GoatTray : Form
     }
 
     // Easter Egg 2: Konami Code Handler (Up, Up, Down, Down, Left, Right, Left, Right, B, A)
+    protected override bool ProcessDialogKey(Keys keyData)
+    {
+        // Intercept Arrow keys before dialog buttons can swallow them!
+        Keys key = keyData & Keys.KeyCode;
+        if (key == Keys.Up || key == Keys.Down || key == Keys.Left || key == Keys.Right)
+        {
+            CheckKonamiKey(key);
+        }
+        return base.ProcessDialogKey(keyData);
+    }
+
     private void OnTrayKeyDown(object sender, KeyEventArgs e)
     {
+        CheckKonamiKey(e.KeyCode);
+    }
+
+    private void CheckKonamiKey(Keys keyCode)
+    {
         var target = new Keys[] { Keys.Up, Keys.Up, Keys.Down, Keys.Down, Keys.Left, Keys.Right, Keys.Left, Keys.Right, Keys.B, Keys.A };
-        _konamiSequence.Add(e.KeyCode);
+        _konamiSequence.Add(keyCode);
         if (_konamiSequence.Count > target.Length) _konamiSequence.RemoveAt(0);
 
         if (_konamiSequence.Count == target.Length)
@@ -1534,13 +1551,21 @@ public class CloudRestoreForm : Form
                     if (_cmbDevices.Items.Count > 0)
                     {
                         _cmbDevices.SelectedIndex = 0;
+                        OnDeviceSelected();
                         _lblStatus.Text = "Select folders and destination, then click 'Start Download & Restore'.";
                     }
                 };
 
-                if (this.IsHandleCreated)
+                if (!this.IsDisposed)
                 {
-                    this.BeginInvoke(action);
+                    if (this.InvokeRequired)
+                    {
+                        this.BeginInvoke(action);
+                    }
+                    else
+                    {
+                        action();
+                    }
                 }
             }
             catch (Exception ex)
@@ -1550,9 +1575,16 @@ public class CloudRestoreForm : Form
                     _lblStatus.Text = "Error: " + ex.Message;
                 };
 
-                if (this.IsHandleCreated)
+                if (!this.IsDisposed)
                 {
-                    this.BeginInvoke(errAction);
+                    if (this.InvokeRequired)
+                    {
+                        this.BeginInvoke(errAction);
+                    }
+                    else
+                    {
+                        errAction();
+                    }
                 }
             }
         });
