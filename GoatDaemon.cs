@@ -258,267 +258,6 @@ public class GoatDaemon
         public CF_OP_TRANSFER_PLACEHOLDERS TransferPlaceholders;
     }
 
-    public class GoogleDriveClient
-    {
-        private string _clientId;
-        private string _clientSecret;
-        private string _refreshToken;
-        private string _accessToken;
-        private DateTime _tokenExpiry = DateTime.MinValue;
-
-        public GoogleDriveClient(string tokenJsonPath)
-        {
-            if (File.Exists(tokenJsonPath))
-            {
-                string json = File.ReadAllText(tokenJsonPath);
-                _clientId = ExtractJsonValue(json, "client_id");
-                _clientSecret = ExtractJsonValue(json, "client_secret");
-                _refreshToken = ExtractJsonValue(json, "refresh_token");
-                _accessToken = ExtractJsonValue(json, "token");
-            }
-        }
-
-        public static string ExtractJsonValue(string json, string key)
-        {
-            var match = Regex.Match(json, "\"" + key + "\":\\s*\"([^\"]+)\"");
-            return match.Success ? match.Groups[1].Value : "";
-        }
-
-        public string GetValidToken()
-        {
-            if (DateTime.UtcNow < _tokenExpiry && !string.IsNullOrEmpty(_accessToken))
-            {
-                return _accessToken;
-            }
-
-            try
-            {
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
-                var req = (HttpWebRequest)WebRequest.Create("https://oauth2.googleapis.com/token");
-                req.Method = "POST";
-                req.ContentType = "application/x-www-form-urlencoded";
-
-                string body = string.Format("client_id={0}&client_secret={1}&refresh_token={2}&grant_type=refresh_token",
-                    Uri.EscapeDataString(_clientId),
-                    Uri.EscapeDataString(_clientSecret),
-                    Uri.EscapeDataString(_refreshToken));
-
-                byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
-                req.ContentLength = bodyBytes.Length;
-                using (var stream = req.GetRequestStream())
-                {
-                    stream.Write(bodyBytes, 0, bodyBytes.Length);
-                }
-
-                using (var resp = (HttpWebResponse)req.GetResponse())
-                using (var reader = new StreamReader(resp.GetResponseStream()))
-                {
-                    string resJson = reader.ReadToEnd();
-                    string newToken = ExtractJsonValue(resJson, "access_token");
-                    if (!string.IsNullOrEmpty(newToken))
-                    {
-                        _accessToken = newToken;
-                        _tokenExpiry = DateTime.UtcNow.AddMinutes(50);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine("[-] Token refresh failed: " + ex.Message);
-            }
-
-            return _accessToken;
-        }
-
-        public byte[] DownloadFile(string fileId)
-        {
-            try
-            {
-                string token = GetValidToken();
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
-
-                string url = "https://www.googleapis.com/drive/v3/files/" + fileId + "?alt=media";
-                var req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "GET";
-                req.Headers["Authorization"] = "Bearer " + token;
-
-                try
-                {
-                    using (var resp = (HttpWebResponse)req.GetResponse())
-                    using (var ms = new MemoryStream())
-                    {
-                        resp.GetResponseStream().CopyTo(ms);
-                        return ms.ToArray();
-                    }
-                }
-                catch (WebException wex)
-                {
-                    var httpResp = wex.Response as HttpWebResponse;
-                    if (httpResp != null && (int)httpResp.StatusCode == 403)
-                    {
-                        string exportUrl = "https://www.googleapis.com/drive/v3/files/" + fileId + "/export?mimeType=application/pdf";
-                        var exportReq = (HttpWebRequest)WebRequest.Create(exportUrl);
-                        exportReq.Method = "GET";
-                        exportReq.Headers["Authorization"] = "Bearer " + token;
-
-                        using (var resp = (HttpWebResponse)exportReq.GetResponse())
-                        using (var ms = new MemoryStream())
-                        {
-                            resp.GetResponseStream().CopyTo(ms);
-                            return ms.ToArray();
-                        }
-                    }
-                    throw;
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine("[-] DownloadFile error for " + fileId + ": " + ex.Message);
-                return null;
-            }
-        }
-
-        public string CreateFolder(string folderName, string parentId)
-        {
-            try
-            {
-                string token = GetValidToken();
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
-
-                var req = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/drive/v3/files");
-                req.Method = "POST";
-                req.ContentType = "application/json; charset=UTF-8";
-                req.Headers["Authorization"] = "Bearer " + token;
-
-                string parentPart = (string.IsNullOrEmpty(parentId) || parentId == "root") ? "" : ",\"parents\":[\"" + parentId + "\"]";
-                string body = "{\"name\":\"" + folderName + "\",\"mimeType\":\"application/vnd.google-apps.folder\"" + parentPart + "}";
-                byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
-                req.ContentLength = bodyBytes.Length;
-                using (var s = req.GetRequestStream()) { s.Write(bodyBytes, 0, bodyBytes.Length); }
-
-                using (var resp = (HttpWebResponse)req.GetResponse())
-                using (var reader = new StreamReader(resp.GetResponseStream()))
-                {
-                    string res = reader.ReadToEnd();
-                    return ExtractJsonValue(res, "id");
-                }
-            }
-            catch (WebException wex)
-            {
-                var httpResp = wex.Response as HttpWebResponse;
-                if (httpResp != null && (int)httpResp.StatusCode == 403)
-                {
-                    return "FORBIDDEN_PARENT";
-                }
-                return "";
-            }
-            catch
-            {
-                return "";
-            }
-        }
-
-        public string UploadFile(string filePath, string parentId)
-        {
-            try
-            {
-                string token = GetValidToken();
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
-                string fileName = Path.GetFileName(filePath);
-                byte[] fileData = File.ReadAllBytes(filePath);
-
-                var initReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable");
-                initReq.Method = "POST";
-                initReq.Headers["Authorization"] = "Bearer " + token;
-                initReq.ContentType = "application/json; charset=UTF-8";
-
-                string parentPart = (string.IsNullOrEmpty(parentId) || parentId == "root") ? "" : ",\"parents\":[\"" + parentId + "\"]";
-                string metadata = "{\"name\":\"" + fileName + "\"" + parentPart + "}";
-                byte[] metaBytes = Encoding.UTF8.GetBytes(metadata);
-                initReq.ContentLength = metaBytes.Length;
-                using (var s = initReq.GetRequestStream()) { s.Write(metaBytes, 0, metaBytes.Length); }
-
-                string uploadUri = "";
-                using (var resp = (HttpWebResponse)initReq.GetResponse())
-                {
-                    uploadUri = resp.Headers["Location"];
-                }
-
-                if (string.IsNullOrEmpty(uploadUri)) return "";
-
-                var putReq = (HttpWebRequest)WebRequest.Create(uploadUri);
-                putReq.Method = "PUT";
-                putReq.ContentLength = fileData.Length;
-                using (var s = putReq.GetRequestStream())
-                {
-                    s.Write(fileData, 0, fileData.Length);
-                }
-
-                using (var resp = (HttpWebResponse)putReq.GetResponse())
-                using (var reader = new StreamReader(resp.GetResponseStream()))
-                {
-                    string res = reader.ReadToEnd();
-                    return ExtractJsonValue(res, "id");
-                }
-            }
-            catch (WebException wex)
-            {
-                var httpResp = wex.Response as HttpWebResponse;
-                if (httpResp != null && (int)httpResp.StatusCode == 403)
-                {
-                    return "FORBIDDEN_PARENT";
-                }
-                return "";
-            }
-            catch
-            {
-                return "";
-            }
-        }
-
-        public bool UpdateFile(string fileId, string filePath)
-        {
-            try
-            {
-                string token = GetValidToken();
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
-                byte[] fileData = File.ReadAllBytes(filePath);
-
-                var initReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/upload/drive/v3/files/" + fileId + "?uploadType=resumable");
-                initReq.Method = "PATCH";
-                initReq.Headers["Authorization"] = "Bearer " + token;
-                initReq.ContentType = "application/json; charset=UTF-8";
-                initReq.ContentLength = 0;
-
-                string uploadUri = "";
-                using (var resp = (HttpWebResponse)initReq.GetResponse())
-                {
-                    uploadUri = resp.Headers["Location"];
-                }
-
-                if (string.IsNullOrEmpty(uploadUri)) return false;
-
-                var putReq = (HttpWebRequest)WebRequest.Create(uploadUri);
-                putReq.Method = "PUT";
-                putReq.ContentLength = fileData.Length;
-                using (var s = putReq.GetRequestStream())
-                {
-                    s.Write(fileData, 0, fileData.Length);
-                }
-
-                using (var resp = (HttpWebResponse)putReq.GetResponse())
-                {
-                    return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300;
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine("[-] UpdateFile error for " + fileId + ": " + ex.Message);
-                return false;
-            }
-        }
-    }
-
     public class SyncedFolderSettings
     {
         public bool SyncDesktop = false;
@@ -722,7 +461,7 @@ public class GoatDaemon
         Console.WriteLine("🚀 GOAT DRIVE ENGINE IS ACTIVE");
         Console.WriteLine("• In-place updating on edit via PATCH (0 duplicates)");
         Console.WriteLine("• Automatic backup for user-selected folders (Desktop, Documents, etc.)");
-        Console.WriteLine("• On-demand hydration & streaming live");
+        Console.WriteLine("• Cloud Device Profile Sync enabled");
         Console.WriteLine("============================================================\n");
 
         var resetEvent = new ManualResetEvent(false);
@@ -793,6 +532,72 @@ public class GoatDaemon
                 }
             }
         }
+
+        // Sync device profile to Google Drive cloud manifest
+        UpdateCloudDeviceManifest(settings);
+    }
+
+    private static void UpdateCloudDeviceManifest(SyncedFolderSettings settings)
+    {
+        try
+        {
+            var list = new List<CloudFolderEntry>();
+            string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+            if (settings.SyncDesktop && _folderIdMap.ContainsKey("Desktop"))
+            {
+                list.Add(new CloudFolderEntry
+                {
+                    Name = "Desktop",
+                    OriginalPath = Path.Combine(userHome, "Desktop"),
+                    CloudFolderId = _folderIdMap["Desktop"],
+                    Type = "Desktop"
+                });
+            }
+
+            if (settings.SyncDocuments && _folderIdMap.ContainsKey("Documents"))
+            {
+                list.Add(new CloudFolderEntry
+                {
+                    Name = "Documents",
+                    OriginalPath = Path.Combine(userHome, "Documents"),
+                    CloudFolderId = _folderIdMap["Documents"],
+                    Type = "Documents"
+                });
+            }
+
+            if (settings.SyncPictures && _folderIdMap.ContainsKey("Pictures"))
+            {
+                list.Add(new CloudFolderEntry
+                {
+                    Name = "Pictures",
+                    OriginalPath = Path.Combine(userHome, "Pictures"),
+                    CloudFolderId = _folderIdMap["Pictures"],
+                    Type = "Pictures"
+                });
+            }
+
+            foreach (string customDir in settings.CustomFolders)
+            {
+                string fName = Path.GetFileName(customDir.TrimEnd('\\', '/'));
+                if (!string.IsNullOrEmpty(fName) && _folderIdMap.ContainsKey(fName))
+                {
+                    list.Add(new CloudFolderEntry
+                    {
+                        Name = fName,
+                        OriginalPath = customDir,
+                        CloudFolderId = _folderIdMap[fName],
+                        Type = "Custom"
+                    });
+                }
+            }
+
+            if (list.Count > 0)
+            {
+                CloudBackupManifestManager.SaveDeviceBackup(_gdriveClient, Environment.MachineName, list);
+            }
+        }
+        catch {}
     }
 
     private static void SyncExternalFolder(string folderName, string localPath)

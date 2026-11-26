@@ -96,7 +96,7 @@ public class GoatTray : Form
         this.FormBorderStyle = FormBorderStyle.None;
         this.StartPosition = FormStartPosition.Manual;
         this.ShowInTaskbar = false;
-        this.Size = new Size(360, 480);
+        this.Size = new Size(360, 520);
         this.BackColor = Color.FromArgb(32, 33, 36);
         this.ForeColor = Color.White;
         this.TopMost = true;
@@ -124,6 +124,7 @@ public class GoatTray : Form
         _trayMenu.Items.Add("🌐 Open Google Drive Web", null, (s, e) => OpenWebDrive());
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add("⚙️ Choose Folders to Sync...", null, (s, e) => ShowFolderSyncDialog());
+        _trayMenu.Items.Add("📥 Restore Folders from Cloud...", null, (s, e) => ShowCloudRestoreDialog());
         _trayMenu.Items.Add("📊 Account & Storage Quota", null, (s, e) => ToggleFlyout());
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add(_menuAutoStart);
@@ -180,8 +181,8 @@ public class GoatTray : Form
         // 2. Account Card
         var accountCard = new Panel
         {
-            Location = new Point(15, 80),
-            Size = new Size(330, 72),
+            Location = new Point(15, 78),
+            Size = new Size(330, 70),
             BackColor = Color.FromArgb(45, 47, 50)
         };
 
@@ -210,8 +211,8 @@ public class GoatTray : Form
         // 3. Storage Quota Card
         var quotaCard = new Panel
         {
-            Location = new Point(15, 165),
-            Size = new Size(330, 92),
+            Location = new Point(15, 158),
+            Size = new Size(330, 88),
             BackColor = Color.FromArgb(45, 47, 50)
         };
 
@@ -246,8 +247,8 @@ public class GoatTray : Form
         quotaCard.Controls.Add(_quotaBar);
         this.Controls.Add(quotaCard);
 
-        // 4. Action Buttons
-        var btnOpenFolder = CreateButton("📁 Open Folder", new Point(15, 270), new Size(160, 38), Color.FromArgb(55, 58, 62));
+        // 4. Quick Actions (Folder / Web)
+        var btnOpenFolder = CreateButton("📁 Open Folder", new Point(15, 256), new Size(160, 38), Color.FromArgb(55, 58, 62));
         btnOpenFolder.Click += (s, e) =>
         {
             HideFlyout();
@@ -255,7 +256,7 @@ public class GoatTray : Form
         };
         this.Controls.Add(btnOpenFolder);
 
-        var btnOpenWeb = CreateButton("🌐 Web View", new Point(185, 270), new Size(160, 38), Color.FromArgb(55, 58, 62));
+        var btnOpenWeb = CreateButton("🌐 Web View", new Point(185, 256), new Size(160, 38), Color.FromArgb(55, 58, 62));
         btnOpenWeb.Click += (s, e) =>
         {
             HideFlyout();
@@ -263,9 +264,9 @@ public class GoatTray : Form
         };
         this.Controls.Add(btnOpenWeb);
 
-        // 5. Choose Folders to Sync Button (Full Width, Accent)
-        var btnChooseFolders = CreateButton("⚙️ Choose Folders to Sync...", new Point(15, 316), new Size(330, 40), Color.FromArgb(26, 115, 232));
-        btnChooseFolders.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+        // 5. Choose Folders to Sync (Auto-Backup)
+        var btnChooseFolders = CreateButton("⚙️ Choose Folders to Sync...", new Point(15, 302), new Size(330, 38), Color.FromArgb(26, 115, 232));
+        btnChooseFolders.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         btnChooseFolders.Click += (s, e) =>
         {
             HideFlyout();
@@ -273,13 +274,23 @@ public class GoatTray : Form
         };
         this.Controls.Add(btnChooseFolders);
 
-        // 6. Auto-start Checkbox in Flyout
+        // 6. Restore Backed-Up Folders from Cloud
+        var btnRestore = CreateButton("📥 Restore Folders from Cloud...", new Point(15, 348), new Size(330, 38), Color.FromArgb(46, 125, 50));
+        btnRestore.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+        btnRestore.Click += (s, e) =>
+        {
+            HideFlyout();
+            ShowCloudRestoreDialog();
+        };
+        this.Controls.Add(btnRestore);
+
+        // 7. Auto-start Checkbox in Flyout
         _chkAutoStart = new CheckBox
         {
             Text = "🚀 Start Goat Drive automatically on Windows sign-in",
             Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
             ForeColor = Color.FromArgb(220, 225, 230),
-            Location = new Point(18, 366),
+            Location = new Point(18, 396),
             Size = new Size(325, 24),
             Checked = AutoStartHelper.IsEnabled(),
             Cursor = Cursors.Hand
@@ -294,12 +305,12 @@ public class GoatTray : Form
         };
         this.Controls.Add(_chkAutoStart);
 
-        // 7. Refresh & Close Buttons
-        var btnRefresh = CreateButton("🔄 Refresh Quota", new Point(15, 402), new Size(160, 36), Color.FromArgb(42, 45, 48));
+        // 8. Refresh & Close Buttons
+        var btnRefresh = CreateButton("🔄 Refresh Quota", new Point(15, 432), new Size(160, 36), Color.FromArgb(42, 45, 48));
         btnRefresh.Click += (s, e) => LoadAccountInfoAsync();
         this.Controls.Add(btnRefresh);
 
-        var btnClose = CreateButton("Close", new Point(185, 402), new Size(160, 36), Color.FromArgb(42, 45, 48));
+        var btnClose = CreateButton("Close", new Point(185, 432), new Size(160, 36), Color.FromArgb(42, 45, 48));
         btnClose.Click += (s, e) => HideFlyout();
         this.Controls.Add(btnClose);
 
@@ -338,7 +349,6 @@ public class GoatTray : Form
 
     public void ShowFlyout()
     {
-        // Sync autostart state before showing
         bool isAuto = AutoStartHelper.IsEnabled();
         if (_chkAutoStart != null) _chkAutoStart.Checked = isAuto;
         if (_menuAutoStart != null) _menuAutoStart.Checked = isAuto;
@@ -372,10 +382,17 @@ public class GoatTray : Form
         using (var dlg = new FolderSyncForm())
         {
             dlg.ShowDialog();
-            // Refresh auto-start checkbox state
             bool isAuto = AutoStartHelper.IsEnabled();
             if (_chkAutoStart != null) _chkAutoStart.Checked = isAuto;
             if (_menuAutoStart != null) _menuAutoStart.Checked = isAuto;
+        }
+    }
+
+    private void ShowCloudRestoreDialog()
+    {
+        using (var dlg = new CloudRestoreForm())
+        {
+            dlg.ShowDialog();
         }
     }
 
@@ -412,49 +429,22 @@ public class GoatTray : Form
                 string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
                 if (!File.Exists(tokenPath)) return;
 
-                string json = File.ReadAllText(tokenPath);
-                string clientId = ExtractJson(json, "client_id");
-                string clientSecret = ExtractJson(json, "client_secret");
-                string refreshToken = ExtractJson(json, "refresh_token");
-
-                if (string.IsNullOrEmpty(refreshToken)) return;
-
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
-                var req = (HttpWebRequest)WebRequest.Create("https://oauth2.googleapis.com/token");
-                req.Method = "POST";
-                req.ContentType = "application/x-www-form-urlencoded";
-
-                string postData = string.Format(
-                    "client_id={0}&client_secret={1}&refresh_token={2}&grant_type=refresh_token",
-                    Uri.EscapeDataString(clientId),
-                    Uri.EscapeDataString(clientSecret),
-                    Uri.EscapeDataString(refreshToken)
-                );
-                byte[] dataBytes = Encoding.UTF8.GetBytes(postData);
-                req.ContentLength = dataBytes.Length;
-                using (var s = req.GetRequestStream()) { s.Write(dataBytes, 0, dataBytes.Length); }
-
-                string accessToken = "";
-                using (var resp = (HttpWebResponse)req.GetResponse())
-                using (var r = new StreamReader(resp.GetResponseStream()))
-                {
-                    accessToken = ExtractJson(r.ReadToEnd(), "access_token");
-                }
-
-                if (string.IsNullOrEmpty(accessToken)) return;
+                var client = new GoogleDriveClient(tokenPath);
+                string token = client.GetValidToken();
+                if (string.IsNullOrEmpty(token)) return;
 
                 var aboutReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/drive/v3/about?fields=user,storageQuota");
                 aboutReq.Method = "GET";
-                aboutReq.Headers["Authorization"] = "Bearer " + accessToken;
+                aboutReq.Headers["Authorization"] = "Bearer " + token;
 
                 using (var aboutResp = (HttpWebResponse)aboutReq.GetResponse())
                 using (var r = new StreamReader(aboutResp.GetResponseStream()))
                 {
                     string aboutJson = r.ReadToEnd();
-                    string name = ExtractJson(aboutJson, "displayName");
-                    string email = ExtractJson(aboutJson, "emailAddress");
-                    string limitStr = ExtractJson(aboutJson, "limit");
-                    string usageStr = ExtractJson(aboutJson, "usage");
+                    string name = GoogleDriveClient.ExtractJsonValue(aboutJson, "displayName");
+                    string email = GoogleDriveClient.ExtractJsonValue(aboutJson, "emailAddress");
+                    string limitStr = GoogleDriveClient.ExtractJsonValue(aboutJson, "limit");
+                    string usageStr = GoogleDriveClient.ExtractJsonValue(aboutJson, "usage");
 
                     long limit = 0, usage = 0;
                     long.TryParse(limitStr, out limit);
@@ -488,13 +478,6 @@ public class GoatTray : Form
             }
             catch {}
         });
-    }
-
-    private string ExtractJson(string json, string key)
-    {
-        string pattern = "\"" + key + "\"\\s*:\\s*\"?([^,\"}]+)\"?";
-        var match = System.Text.RegularExpressions.Regex.Match(json, pattern);
-        return match.Success ? match.Groups[1].Value.Trim() : "";
     }
 
     private void ExitApplication()
@@ -594,7 +577,7 @@ public class FolderSyncForm : Form
         pnlHeader.Controls.Add(lblSub);
         this.Controls.Add(pnlHeader);
 
-        // 2. Preset Folders Card (Desktop, Documents, Pictures)
+        // 2. Preset Folders Card
         var pnlPresets = new Panel
         {
             Location = new Point(20, 95),
@@ -839,8 +822,56 @@ public class FolderSyncForm : Form
             // Apply auto-start preference
             AutoStartHelper.SetEnabled(_chkAutoStart.Checked);
 
+            // Cloud Manifest update in background
+            ThreadPool.QueueUserWorkItem((state) =>
+            {
+                try
+                {
+                    string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
+                    var client = new GoogleDriveClient(tokenPath);
+                    var list = new List<CloudFolderEntry>();
+                    string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+                    if (_chkDesktop.Checked)
+                    {
+                        string id = client.FindFile("Desktop", "root");
+                        if (string.IsNullOrEmpty(id)) id = client.CreateFolder("Desktop", "root");
+                        list.Add(new CloudFolderEntry { Name = "Desktop", OriginalPath = Path.Combine(userHome, "Desktop"), CloudFolderId = id, Type = "Desktop" });
+                    }
+                    if (_chkDocuments.Checked)
+                    {
+                        string id = client.FindFile("Documents", "root");
+                        if (string.IsNullOrEmpty(id)) id = client.CreateFolder("Documents", "root");
+                        list.Add(new CloudFolderEntry { Name = "Documents", OriginalPath = Path.Combine(userHome, "Documents"), CloudFolderId = id, Type = "Documents" });
+                    }
+                    if (_chkPictures.Checked)
+                    {
+                        string id = client.FindFile("Pictures", "root");
+                        if (string.IsNullOrEmpty(id)) id = client.CreateFolder("Pictures", "root");
+                        list.Add(new CloudFolderEntry { Name = "Pictures", OriginalPath = Path.Combine(userHome, "Pictures"), CloudFolderId = id, Type = "Pictures" });
+                    }
+                    for (int i = 0; i < _lstCustomFolders.Items.Count; i++)
+                    {
+                        string orig = _lstCustomFolders.Items[i].ToString();
+                        string fName = Path.GetFileName(orig.TrimEnd('\\', '/'));
+                        if (!string.IsNullOrEmpty(fName))
+                        {
+                            string id = client.FindFile(fName, "root");
+                            if (string.IsNullOrEmpty(id)) id = client.CreateFolder(fName, "root");
+                            list.Add(new CloudFolderEntry { Name = fName, OriginalPath = orig, CloudFolderId = id, Type = "Custom" });
+                        }
+                    }
+
+                    if (list.Count > 0)
+                    {
+                        CloudBackupManifestManager.SaveDeviceBackup(client, Environment.MachineName, list);
+                    }
+                }
+                catch {}
+            });
+
             MessageBox.Show(
-                "Settings updated successfully!\n\n• Synced folders: Saved\n• Auto-start with Windows: " + (_chkAutoStart.Checked ? "ENABLED" : "DISABLED"),
+                "Settings updated successfully!\n\n• Synced folders: Saved locally and synced to Cloud Profile\n• Auto-start with Windows: " + (_chkAutoStart.Checked ? "ENABLED" : "DISABLED"),
                 "Goat Drive",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information
@@ -852,5 +883,446 @@ public class FolderSyncForm : Form
         {
             MessageBox.Show("Failed to save settings: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+}
+
+// ========================================================================
+// CLOUD BACKUP RESTORE FORM (RECOVER FOLDERS FROM CLOUD / OTHER DEVICES)
+// ========================================================================
+public class CloudRestoreForm : Form
+{
+    private ComboBox _cmbDevices;
+    private CheckedListBox _clbFolders;
+    private RadioButton _rbOriginal;
+    private RadioButton _rbCustom;
+    private TextBox _txtCustomDest;
+    private Button _btnBrowse;
+    private Button _btnRestore;
+    private ProgressBar _pbRestore;
+    private Label _lblStatus;
+    private Dictionary<string, DeviceBackupProfile> _deviceProfiles;
+    private GoogleDriveClient _client;
+
+    public CloudRestoreForm()
+    {
+        string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
+        _client = new GoogleDriveClient(tokenPath);
+        InitializeComponent();
+        LoadCloudProfilesAsync();
+    }
+
+    private void InitializeComponent()
+    {
+        this.Text = "Goat Drive - Restore Backed-Up Folders from Cloud";
+        this.Size = new Size(580, 620);
+        this.FormBorderStyle = FormBorderStyle.FixedDialog;
+        this.MaximizeBox = false;
+        this.MinimizeBox = false;
+        this.StartPosition = FormStartPosition.CenterScreen;
+        this.BackColor = Color.FromArgb(32, 33, 36);
+        this.ForeColor = Color.White;
+
+        // 1. Header
+        var pnlHeader = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 75,
+            BackColor = Color.FromArgb(24, 25, 27)
+        };
+
+        var lblHeader = new Label
+        {
+            Text = "📥 Restore Backed-Up Folders from Cloud",
+            Font = new Font("Segoe UI", 12f, FontStyle.Bold),
+            ForeColor = Color.White,
+            AutoSize = true,
+            Location = new Point(18, 12)
+        };
+
+        var lblSub = new Label
+        {
+            Text = "Recover folders backed up from other PCs (or this PC) directly from Google Drive.",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            ForeColor = Color.FromArgb(170, 175, 180),
+            AutoSize = true,
+            Location = new Point(20, 42)
+        };
+
+        pnlHeader.Controls.Add(lblHeader);
+        pnlHeader.Controls.Add(lblSub);
+        this.Controls.Add(pnlHeader);
+
+        // 2. Device Selector
+        var lblDev = new Label
+        {
+            Text = "Source Device Backup Profile:",
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(220, 225, 230),
+            Location = new Point(20, 92),
+            AutoSize = true
+        };
+        this.Controls.Add(lblDev);
+
+        _cmbDevices = new ComboBox
+        {
+            Location = new Point(20, 116),
+            Size = new Size(520, 26),
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = Color.FromArgb(45, 47, 50),
+            ForeColor = Color.White,
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Regular)
+        };
+        _cmbDevices.SelectedIndexChanged += (s, e) => OnDeviceSelected();
+        this.Controls.Add(_cmbDevices);
+
+        // 3. Folders Checked List Box Card
+        var lblFolders = new Label
+        {
+            Text = "Select Folders to Download & Restore:",
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(220, 225, 230),
+            Location = new Point(20, 155),
+            AutoSize = true
+        };
+        this.Controls.Add(lblFolders);
+
+        _clbFolders = new CheckedListBox
+        {
+            Location = new Point(20, 180),
+            Size = new Size(520, 150),
+            BackColor = Color.FromArgb(45, 47, 50),
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+            CheckOnClick = true
+        };
+        this.Controls.Add(_clbFolders);
+
+        // 4. Destination Options Card
+        var pnlDest = new Panel
+        {
+            Location = new Point(20, 345),
+            Size = new Size(520, 100),
+            BackColor = Color.FromArgb(45, 47, 50)
+        };
+
+        _rbOriginal = new RadioButton
+        {
+            Text = "Restore to matching local folders (Desktop, Documents, or original paths)",
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+            ForeColor = Color.White,
+            Location = new Point(15, 10),
+            Size = new Size(490, 24),
+            Checked = true
+        };
+        _rbOriginal.CheckedChanged += (s, e) => ToggleDestControls();
+        pnlDest.Controls.Add(_rbOriginal);
+
+        _rbCustom = new RadioButton
+        {
+            Text = "Restore into custom destination folder:",
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+            ForeColor = Color.White,
+            Location = new Point(15, 38),
+            Size = new Size(490, 24)
+        };
+        _rbCustom.CheckedChanged += (s, e) => ToggleDestControls();
+        pnlDest.Controls.Add(_rbCustom);
+
+        _txtCustomDest = new TextBox
+        {
+            Location = new Point(35, 66),
+            Size = new Size(370, 24),
+            BackColor = Color.FromArgb(32, 33, 36),
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            Enabled = false
+        };
+        pnlDest.Controls.Add(_txtCustomDest);
+
+        _btnBrowse = new Button
+        {
+            Text = "Browse...",
+            Location = new Point(415, 65),
+            Size = new Size(85, 26),
+            BackColor = Color.FromArgb(60, 64, 67),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8f, FontStyle.Regular),
+            Enabled = false,
+            Cursor = Cursors.Hand
+        };
+        _btnBrowse.FlatAppearance.BorderSize = 0;
+        _btnBrowse.Click += (s, e) => BrowseCustomDest();
+        pnlDest.Controls.Add(_btnBrowse);
+
+        this.Controls.Add(pnlDest);
+
+        // 5. Progress & Status
+        _pbRestore = new ProgressBar
+        {
+            Location = new Point(20, 460),
+            Size = new Size(520, 16),
+            Maximum = 100,
+            Value = 0
+        };
+        this.Controls.Add(_pbRestore);
+
+        _lblStatus = new Label
+        {
+            Text = "Connecting to Google Drive to query backup profiles...",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            ForeColor = Color.FromArgb(170, 175, 180),
+            Location = new Point(20, 482),
+            Size = new Size(520, 20)
+        };
+        this.Controls.Add(_lblStatus);
+
+        // 6. Action Buttons
+        _btnRestore = new Button
+        {
+            Text = "📥 Start Download & Restore",
+            Location = new Point(290, 520),
+            Size = new Size(160, 40),
+            BackColor = Color.FromArgb(46, 125, 50),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            Cursor = Cursors.Hand
+        };
+        _btnRestore.FlatAppearance.BorderSize = 0;
+        _btnRestore.Click += (s, e) => StartRestoreAsync();
+        this.Controls.Add(_btnRestore);
+
+        var btnCancel = new Button
+        {
+            Text = "Close",
+            Location = new Point(460, 520),
+            Size = new Size(80, 40),
+            BackColor = Color.FromArgb(50, 52, 55),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+        btnCancel.FlatAppearance.BorderSize = 0;
+        btnCancel.Click += (s, e) => this.Close();
+        this.Controls.Add(btnCancel);
+    }
+
+    private void ToggleDestControls()
+    {
+        bool isCustom = _rbCustom.Checked;
+        _txtCustomDest.Enabled = isCustom;
+        _btnBrowse.Enabled = isCustom;
+    }
+
+    private void BrowseCustomDest()
+    {
+        using (var fbd = new FolderBrowserDialog())
+        {
+            fbd.Description = "Select destination folder to restore into:";
+            if (fbd.ShowDialog() == DialogResult.OK)
+            {
+                _txtCustomDest.Text = fbd.SelectedPath;
+            }
+        }
+    }
+
+    private void LoadCloudProfilesAsync()
+    {
+        ThreadPool.QueueUserWorkItem((s) =>
+        {
+            try
+            {
+                _deviceProfiles = CloudBackupManifestManager.LoadFromCloud(_client);
+
+                this.BeginInvoke(new MethodInvoker(delegate
+                {
+                    _cmbDevices.Items.Clear();
+                    if (_deviceProfiles.Count == 0)
+                    {
+                        _lblStatus.Text = "No cloud device profiles found yet. Start sync on any device to create one.";
+                        return;
+                    }
+
+                    foreach (var kvp in _deviceProfiles)
+                    {
+                        string label = string.Format("💻 {0} (Backed up: {1})", kvp.Key, kvp.Value.Updated);
+                        _cmbDevices.Items.Add(label);
+                    }
+
+                    if (_cmbDevices.Items.Count > 0)
+                    {
+                        _cmbDevices.SelectedIndex = 0;
+                        _lblStatus.Text = "Select folders and destination, then click 'Start Download & Restore'.";
+                    }
+                }));
+            }
+            catch (Exception ex)
+            {
+                this.BeginInvoke(new MethodInvoker(delegate
+                {
+                    _lblStatus.Text = "Failed to load cloud profiles: " + ex.Message;
+                }));
+            }
+        });
+    }
+
+    private void OnDeviceSelected()
+    {
+        _clbFolders.Items.Clear();
+        if (_cmbDevices.SelectedIndex < 0 || _deviceProfiles == null) return;
+
+        int idx = 0;
+        foreach (var kvp in _deviceProfiles)
+        {
+            if (idx == _cmbDevices.SelectedIndex)
+            {
+                var profile = kvp.Value;
+                foreach (var folder in profile.Folders)
+                {
+                    string label = string.Format("{0}  (Original: {1})", folder.Name, folder.OriginalPath);
+                    _clbFolders.Items.Add(label, true);
+                }
+                break;
+            }
+            idx++;
+        }
+    }
+
+    private void StartRestoreAsync()
+    {
+        if (_clbFolders.CheckedItems.Count == 0)
+        {
+            MessageBox.Show("Please select at least one folder to restore.", "Goat Drive", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (_rbCustom.Checked && string.IsNullOrEmpty(_txtCustomDest.Text))
+        {
+            MessageBox.Show("Please choose a custom destination folder.", "Goat Drive", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        // Get selected folder objects
+        int selectedDevIdx = _cmbDevices.SelectedIndex;
+        DeviceBackupProfile selectedProfile = null;
+        int idx = 0;
+        foreach (var kvp in _deviceProfiles)
+        {
+            if (idx == selectedDevIdx)
+            {
+                selectedProfile = kvp.Value;
+                break;
+            }
+            idx++;
+        }
+
+        if (selectedProfile == null) return;
+
+        var foldersToRestore = new List<CloudFolderEntry>();
+        for (int i = 0; i < _clbFolders.Items.Count; i++)
+        {
+            if (_clbFolders.GetItemChecked(i))
+            {
+                foldersToRestore.Add(selectedProfile.Folders[i]);
+            }
+        }
+
+        _btnRestore.Enabled = false;
+        _cmbDevices.Enabled = false;
+        _clbFolders.Enabled = false;
+
+        bool useOriginal = _rbOriginal.Checked;
+        string customPath = _txtCustomDest.Text;
+
+        ThreadPool.QueueUserWorkItem((state) =>
+        {
+            int totalDownloaded = 0;
+            string lastTargetDir = "";
+            string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+            for (int fIdx = 0; fIdx < foldersToRestore.Count; fIdx++)
+            {
+                var folderEntry = foldersToRestore[fIdx];
+                string targetDir = "";
+
+                if (useOriginal)
+                {
+                    if (folderEntry.Name.Equals("Desktop", StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetDir = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                    }
+                    else if (folderEntry.Name.Equals("Documents", StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                    }
+                    else if (folderEntry.Name.Equals("Pictures", StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetDir = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                    }
+                    else
+                    {
+                        // Check if original drive exists
+                        string root = Path.GetPathRoot(folderEntry.OriginalPath);
+                        if (!string.IsNullOrEmpty(root) && Directory.Exists(root))
+                        {
+                            targetDir = folderEntry.OriginalPath;
+                        }
+                        else
+                        {
+                            targetDir = Path.Combine(userHome, folderEntry.Name);
+                        }
+                    }
+                }
+                else
+                {
+                    targetDir = Path.Combine(customPath, folderEntry.Name);
+                }
+
+                lastTargetDir = targetDir;
+
+                this.BeginInvoke(new MethodInvoker(delegate
+                {
+                    _lblStatus.Text = string.Format("Restoring folder {0}/{1}: {2}...", fIdx + 1, foldersToRestore.Count, folderEntry.Name);
+                    _pbRestore.Value = (int)(((double)(fIdx) / foldersToRestore.Count) * 100);
+                }));
+
+                int downloadedInFolder = _client.DownloadFolderRecursive(folderEntry.CloudFolderId, targetDir, (fileName, curr, total) =>
+                {
+                    this.BeginInvoke(new MethodInvoker(delegate
+                    {
+                        _lblStatus.Text = string.Format("Downloading: {0} ({1}/{2})...", fileName, curr, total);
+                    }));
+                });
+
+                totalDownloaded += downloadedInFolder;
+            }
+
+            this.BeginInvoke(new MethodInvoker(delegate
+            {
+                _pbRestore.Value = 100;
+                _lblStatus.Text = string.Format("Done! Restored {0} files successfully.", totalDownloaded);
+                _btnRestore.Enabled = true;
+                _cmbDevices.Enabled = true;
+                _clbFolders.Enabled = true;
+
+                var res = MessageBox.Show(
+                    string.Format("Restore Complete!\n\nSuccessfully downloaded and restored {0} files from your cloud backup.\n\nWould you like to open the restored location now?", totalDownloaded),
+                    "Goat Drive",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Information
+                );
+
+                if (res == DialogResult.Yes && !string.IsNullOrEmpty(lastTargetDir) && Directory.Exists(lastTargetDir))
+                {
+                    Process.Start("explorer.exe", lastTargetDir);
+                }
+
+                this.Close();
+            }));
+        });
     }
 }
