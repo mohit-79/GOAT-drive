@@ -72,20 +72,19 @@ cd GOAT-drive
 
 To allow Goat Drive to communicate with your Google Drive account:
 
-1. Visit the [Google Cloud Console](https://console.cloud.google.com/).
-2. Create a new project (e.g. `My-Goat-Drive`).
-3. Navigate to **APIs & Services** > **Library** and search for **Google Drive API** > click **Enable**.
-4. Go to **APIs & Services** > **OAuth consent screen**:
+1. **Create Project**: Go directly to [Google Cloud Console: Create Project](https://console.cloud.google.com/projectcreate), enter a project name (e.g. `My-Goat-Drive`), and click **Create**.
+2. **Enable Google Drive API**: Open [Google Cloud: Enable Drive API](https://console.cloud.google.com/flows/enableapi?apiid=drive.googleapis.com) and click **Enable**.
+3. **Configure OAuth Consent Screen**: Navigate to [OAuth Consent Screen](https://console.cloud.google.com/apis/credentials/consent):
    * Select **External** > click **Create**.
-   * Fill in an App name (e.g., `Goat Drive`) and your email address.
-   * Add your Google email address under **Test users**.
-5. Go to **APIs & Services** > **Credentials**:
-   * Click **+ Create Credentials** > **OAuth client ID**.
+   * Enter an App name (e.g. `Goat Drive`) and your email address.
+   * Under **Test users**, click **+ Add Users** and add your Google account email address > click **Save**.
+4. **Create OAuth Client ID**: Open [Create OAuth Client ID](https://console.cloud.google.com/apis/credentials/oauthclient):
    * Application type: **Desktop app**.
    * Name: `Goat Drive Client`.
    * Click **Create**.
-6. Click **Download JSON** on the created client ID.
-7. Rename the downloaded file to `credentials.json` and place it in the project root folder.
+5. **Download Credentials**:
+   * Click the **Download JSON** icon on the newly created OAuth client.
+   * Rename the downloaded file to `credentials.json` and place it in the project root folder.
    *(See `credentials.example.json` for reference).*
 
 > [!IMPORTANT]
