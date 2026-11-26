@@ -141,8 +141,11 @@ cldapi.CfCreatePlaceholders.argtypes = [
 cldapi.CfCreatePlaceholders.restype = HRESULT
 
 
-def register_sync_root(sync_root_path, provider_name="GoatDrive.SyncProvider", provider_version="1.0.0"):
+def register_sync_root(sync_root_path, provider_name="GoatDrive.SyncProvider", provider_version="1.0.0", force=False):
     os.makedirs(sync_root_path, exist_ok=True)
+
+    if force:
+        cldapi.CfUnregisterSyncRoot(sync_root_path)
 
     reg = CF_SYNC_REGISTRATION()
     reg.StructSize = ctypes.sizeof(CF_SYNC_REGISTRATION)
@@ -155,9 +158,10 @@ def register_sync_root(sync_root_path, provider_name="GoatDrive.SyncProvider", p
 
     policies = CF_SYNC_POLICIES()
     policies.StructSize = ctypes.sizeof(CF_SYNC_POLICIES)
+    # Set to Partial hydration with NONE modifier (Allows Explorer to browse offline!)
     policies.Hydration.Primary = CF_HYDRATION_POLICY_PARTIAL
-    policies.Hydration.Modifier = CF_HYDRATION_POLICY_MODIFIER_VALIDATION_REQUIRED
-    policies.Population.Primary = CF_POPULATION_POLICY_FULL
+    policies.Hydration.Modifier = CF_HYDRATION_POLICY_MODIFIER_NONE
+    policies.Population.Primary = CF_POPULATION_POLICY_ALWAYS_FULL
     policies.Population.Modifier = 0
     policies.InSync = CF_INSYNC_POLICY_TRACK_FILE_LAST_WRITE_TIME
     policies.HardLink = 0
@@ -227,7 +231,6 @@ def create_placeholder(sync_root_path, relative_name, file_size, file_id=""):
     if hr == 0 and info.Result == 0:
         return True
     elif (hr & 0xFFFFFFFF) == 0x800700B7 or (info.Result & 0xFFFFFFFF) == 0x800700B7:
-        # File already exists
         return True
     else:
         print(f"[-] CfCreatePlaceholders failed for '{relative_name}'. hr={hex(hr & 0xFFFFFFFF)}, item_result={hex(info.Result & 0xFFFFFFFF)}")
