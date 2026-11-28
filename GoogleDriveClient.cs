@@ -152,6 +152,15 @@ public class GoogleDriveClient
     {
         try
         {
+            string parent = string.IsNullOrEmpty(parentId) ? "root" : parentId;
+
+            // 1. Check if folder already exists in this parent to prevent duplicates!
+            string existingId = FindFolder(folderName, parent);
+            if (!string.IsNullOrEmpty(existingId))
+            {
+                return existingId;
+            }
+
             string token = GetValidToken();
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
 
@@ -160,7 +169,7 @@ public class GoogleDriveClient
             req.ContentType = "application/json; charset=UTF-8";
             req.Headers["Authorization"] = "Bearer " + token;
 
-            string parentPart = (string.IsNullOrEmpty(parentId) || parentId == "root") ? "" : ",\"parents\":[\"" + parentId + "\"]";
+            string parentPart = (parent == "root") ? "" : ",\"parents\":[\"" + parent + "\"]";
             string body = "{\"name\":\"" + folderName + "\",\"mimeType\":\"application/vnd.google-apps.folder\"" + parentPart + "}";
             byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
             req.ContentLength = bodyBytes.Length;
@@ -192,9 +201,19 @@ public class GoogleDriveClient
     {
         try
         {
+            string parent = string.IsNullOrEmpty(parentId) ? "root" : parentId;
+            string fileName = Path.GetFileName(filePath);
+
+            // 1. Check if file already exists in this folder to prevent duplicates!
+            string existingFileId = FindFile(fileName, parent);
+            if (!string.IsNullOrEmpty(existingFileId))
+            {
+                bool updated = UpdateFile(existingFileId, filePath);
+                return updated ? existingFileId : "";
+            }
+
             string token = GetValidToken();
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
-            string fileName = Path.GetFileName(filePath);
             byte[] fileData = File.ReadAllBytes(filePath);
 
             var initReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable");
@@ -202,7 +221,7 @@ public class GoogleDriveClient
             initReq.Headers["Authorization"] = "Bearer " + token;
             initReq.ContentType = "application/json; charset=UTF-8";
 
-            string parentPart = (string.IsNullOrEmpty(parentId) || parentId == "root") ? "" : ",\"parents\":[\"" + parentId + "\"]";
+            string parentPart = (parent == "root") ? "" : ",\"parents\":[\"" + parent + "\"]";
             string metadata = "{\"name\":\"" + fileName + "\"" + parentPart + "}";
             byte[] metaBytes = Encoding.UTF8.GetBytes(metadata);
             initReq.ContentLength = metaBytes.Length;
@@ -295,11 +314,33 @@ public class GoogleDriveClient
             string token = GetValidToken();
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
             string query = "name = '" + fileName.Replace("'", "\\'") + "' and trashed = false";
-            if (!string.IsNullOrEmpty(parentId) && parentId != "root")
+            if (!string.IsNullOrEmpty(parentId))
             {
                 query += " and '" + parentId + "' in parents";
             }
-            string url = "https://www.googleapis.com/drive/v3/files?q=" + Uri.EscapeDataString(query) + "&fields=files(id,name)";
+            string url = "https://www.googleapis.com/drive/v3/files?q=" + Uri.EscapeDataString(query) + "&fields=files(id,name)&pageSize=1";
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Headers["Authorization"] = "Bearer " + token;
+
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            using (var reader = new StreamReader(resp.GetResponseStream()))
+            {
+                string json = reader.ReadToEnd();
+                return ExtractJsonValue(json, "id");
+            }
+        }
+        catch { return ""; }
+    }
+
+    public string FindFolder(string folderName, string parentId = "root")
+    {
+        try
+        {
+            string token = GetValidToken();
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+            string parent = string.IsNullOrEmpty(parentId) ? "root" : parentId;
+            string query = "name = '" + folderName.Replace("'", "\\'") + "' and mimeType = 'application/vnd.google-apps.folder' and '" + parent + "' in parents and trashed = false";
+            string url = "https://www.googleapis.com/drive/v3/files?q=" + Uri.EscapeDataString(query) + "&fields=files(id,name)&pageSize=1";
             var req = (HttpWebRequest)WebRequest.Create(url);
             req.Headers["Authorization"] = "Bearer " + token;
 
