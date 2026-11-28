@@ -788,9 +788,10 @@ public class GoatTray : Form
                         {
                             double usedGb = (double)usage / (1024 * 1024 * 1024);
                             double limitGb = (double)limit / (1024 * 1024 * 1024);
-                            int pct = (int)((usedGb / limitGb) * 100);
+                            double pctExact = (usedGb / limitGb) * 100.0;
+                            int pct = (int)pctExact;
 
-                            _lblQuota.Text = string.Format("{0:0.1} GB of {1:0.0} GB used ({2}%)", usedGb, limitGb, pct);
+                            _lblQuota.Text = string.Format("{0:0.00} GB of {1:0.0} GB used ({2:0.0}%)", usedGb, limitGb, pctExact);
                             _quotaBar.Value = Math.Min(100, Math.Max(0, pct));
                         }
                     };
