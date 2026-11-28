@@ -336,6 +336,38 @@ public class GoogleDriveClient
         }
     }
 
+    public bool TrashItem(string fileId)
+    {
+        try
+        {
+            string token = GetValidToken();
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+            string url = "https://www.googleapis.com/drive/v3/files/" + fileId;
+
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "PATCH";
+            req.Headers["Authorization"] = "Bearer " + token;
+            req.ContentType = "application/json; charset=UTF-8";
+
+            byte[] body = Encoding.UTF8.GetBytes("{\"trashed\": true}");
+            req.ContentLength = body.Length;
+            using (var stream = req.GetRequestStream())
+            {
+                stream.Write(body, 0, body.Length);
+            }
+
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            {
+                return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("[-] TrashItem error for " + fileId + ": " + ex.Message);
+            return false;
+        }
+    }
+
     public string FindFile(string fileName, string parentId = null)
     {
         try

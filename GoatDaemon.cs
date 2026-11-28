@@ -488,7 +488,8 @@ public class GoatDaemon
         CreateFolder,
         MoveFile,
         UpdateFile,
-        UploadFile
+        UploadFile,
+        TrashFile
     }
 
     private class SyncTask
@@ -519,6 +520,9 @@ public class GoatDaemon
 
                 // 2. Collect from external user-configured folders
                 CollectExternalSyncTasks(tasks);
+
+                // 3. Collect safe local deletions / trash tasks
+                CollectSafeDeletionTasks(tasks);
 
                 if (tasks.Count > 0)
                 {
@@ -936,6 +940,117 @@ public class GoatDaemon
                     }
                     break;
                 }
+
+                case SyncActionType.TrashFile:
+                {
+                    SyncStateManager.UpdateState(true, "Trashing: " + task.Name, task.MapKey, currentPct, processed, total);
+                    Console.WriteLine("\n[TRASH] Missing local file detected: " + task.MapKey);
+                    Console.WriteLine("        Moving to Google Drive Trash (FileId: " + task.ExistingFileId + ")...");
+                    bool ok = _gdriveClient.TrashItem(task.ExistingFileId);
+                    if (ok)
+                    {
+                        Console.WriteLine("[SUCCESS] Moved to Google Drive Trash (Recycle Bin)!");
+                        string dummy;
+                        _fileIdMap.TryRemove(task.MapKey, out dummy);
+                        DateTime dummyDt;
+                        _fileLastSync.TryRemove(task.MapKey, out dummyDt);
+                        RemoveFromManifest(task.ExistingFileId);
+                        int endPct = (int)(((double)processed / total) * 100);
+                        SyncStateManager.UpdateState(true, "Trashed: " + task.Name, task.MapKey, endPct, processed, total, "🗑️ Trashed: " + task.Name);
+                    }
+                    else
+                    {
+                        _skippedPaths.Add(task.MapKey);
+                    }
+                    break;
+                }
+            }
+        }
+        catch {}
+    }
+
+    private static void CollectSafeDeletionTasks(List<SyncTask> tasks)
+    {
+        if (!Directory.Exists(_syncRoot)) return;
+
+        var missingList = new List<KeyValuePair<string, string>>();
+
+        foreach (var kvp in _fileIdMap)
+        {
+            string mapKey = kvp.Key;
+            string fileId = kvp.Value;
+
+            // Only trash files that belong to Goat Drive sync root
+            if (mapKey.StartsWith("Desktop/") || mapKey.StartsWith("Desktop\\") ||
+                mapKey.StartsWith("Documents/") || mapKey.StartsWith("Documents\\") ||
+                mapKey.StartsWith("Pictures/") || mapKey.StartsWith("Pictures\\"))
+            {
+                // External backup folders are protected from auto-cloud deletion
+                continue;
+            }
+
+            string localFullPath = Path.Combine(_syncRoot, mapKey.Replace("/", "\\"));
+
+            if (!File.Exists(localFullPath))
+            {
+                // Verify it wasn't queued for MoveFile
+                bool isBeingMoved = false;
+                foreach (var t in tasks)
+                {
+                    if (t.Type == SyncActionType.MoveFile && t.ExistingFileId == fileId)
+                    {
+                        isBeingMoved = true;
+                        break;
+                    }
+                }
+
+                if (!isBeingMoved)
+                {
+                    missingList.Add(kvp);
+                }
+            }
+        }
+
+        // SAFETY CIRCUIT BREAKER:
+        // If more than 20 files are missing simultaneously, halt auto-trash to protect from accidental mass wipe!
+        const int MAX_AUTO_TRASH_LIMIT = 20;
+        if (missingList.Count > MAX_AUTO_TRASH_LIMIT)
+        {
+            Console.WriteLine("\n[SAFETY CIRCUIT BREAKER] " + missingList.Count + " missing files detected.");
+            Console.WriteLine("                         Mass deletion safety triggered. Pausing cloud trash sync to protect your files.");
+            SyncStateManager.UpdateState(false, "Safety Paused: " + missingList.Count + " files deleted locally", "", 100, 0, 0, "🛡️ Safety: Mass deletion blocked (" + missingList.Count + " items)");
+            return;
+        }
+
+        foreach (var kvp in missingList)
+        {
+            tasks.Add(new SyncTask
+            {
+                Type = SyncActionType.TrashFile,
+                Name = Path.GetFileName(kvp.Key),
+                MapKey = kvp.Key,
+                ExistingFileId = kvp.Value
+            });
+        }
+    }
+
+    private static void RemoveFromManifest(string fileId)
+    {
+        try
+        {
+            string manifestPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "manifest.tsv");
+            if (File.Exists(manifestPath))
+            {
+                var lines = File.ReadAllLines(manifestPath);
+                var kept = new List<string>();
+                foreach (var line in lines)
+                {
+                    if (!line.Contains("\t" + fileId))
+                    {
+                        kept.Add(line);
+                    }
+                }
+                File.WriteAllLines(manifestPath, kept.ToArray(), Encoding.UTF8);
             }
         }
         catch {}
