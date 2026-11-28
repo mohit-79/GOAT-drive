@@ -599,11 +599,19 @@ public class GoatTray : Form
                 if (state.IsSyncing)
                 {
                     string op = !string.IsNullOrEmpty(state.CurrentOperationText) ? state.CurrentOperationText : "Syncing changes...";
-                    if (!string.IsNullOrEmpty(state.CurrentItem))
+                    if (op.Length > 28)
                     {
-                        op += " (" + state.CurrentItem + ")";
+                        op = op.Substring(0, 25) + "...";
                     }
-                    _lblSyncDetail.Text = "⚡ " + op;
+
+                    if (state.TotalCount > 0)
+                    {
+                        _lblSyncDetail.Text = string.Format("⚡ {0} ({1}/{2} • {3}%)", op, state.ProcessedCount, state.TotalCount, state.ProgressPercent);
+                    }
+                    else
+                    {
+                        _lblSyncDetail.Text = string.Format("⚡ {0} ({1}%)", op, state.ProgressPercent);
+                    }
                     _lblSyncDetail.ForeColor = Color.FromArgb(26, 115, 232);
                     _pbSyncProgress.Visible = true;
                     _pbSyncProgress.Value = Math.Max(0, Math.Min(100, state.ProgressPercent));
