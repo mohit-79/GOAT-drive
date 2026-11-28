@@ -44,3 +44,7 @@ test_*.cs
 test_*.exe
 test_*.ps1
 upload_manifest.py
+check_prev.py
+move_to_prev.py
+sync_state.json
+

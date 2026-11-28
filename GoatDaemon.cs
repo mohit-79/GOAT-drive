@@ -494,6 +494,9 @@ public class GoatDaemon
 
                 // 2. Scan external user-configured folders
                 ScanExternalConfiguredFolders();
+
+                // Idle state
+                SyncStateManager.UpdateState(false, "All files up to date", "", 100, 0, 0);
             }
             catch {}
             Thread.Sleep(3000);
@@ -646,12 +649,14 @@ public class GoatDaemon
 
                 Console.WriteLine("\n[SYNC] New folder detected: " + mapKey);
                 Console.WriteLine("       Creating on Google Drive (ParentId: " + currParentId + ")...");
+                SyncStateManager.UpdateState(true, "Syncing folder: " + dirName, mapKey, 40, 0, 0);
                 string newFolderId = _gdriveClient.CreateFolder(dirName, currParentId);
 
                 if (!string.IsNullOrEmpty(newFolderId) && newFolderId != "FORBIDDEN_PARENT")
                 {
                     _folderIdMap[mapKey] = newFolderId;
                     Console.WriteLine("[SUCCESS] Folder created on Google Drive! ID: " + newFolderId);
+                    SyncStateManager.UpdateState(true, "Synced folder: " + dirName, mapKey, 100, 0, 0, "📁 Folder: " + dirName);
                 }
                 else
                 {
@@ -694,6 +699,7 @@ public class GoatDaemon
 
                             Console.WriteLine("\n[UPDATE] File modified locally: " + mapKey);
                             Console.WriteLine("         Updating in-place on Google Drive (FileId: " + existingFileId + ")...");
+                            SyncStateManager.UpdateState(true, "Updating: " + fileName, mapKey, 50, 0, 0);
                             var sw = System.Diagnostics.Stopwatch.StartNew();
                             bool ok = _gdriveClient.UpdateFile(existingFileId, filePath);
                             sw.Stop();
@@ -702,6 +708,7 @@ public class GoatDaemon
                             {
                                 Console.WriteLine("[SUCCESS] In-place update complete in " + sw.ElapsedMilliseconds + " ms! (0 duplicates)");
                                 _fileLastSync[mapKey] = fi.LastWriteTimeUtc;
+                                SyncStateManager.UpdateState(true, "Updated: " + fileName, mapKey, 100, 0, 0, "🔄 Updated: " + fileName);
                             }
                         }
                     }
@@ -710,19 +717,58 @@ public class GoatDaemon
                         _fileLastSync[mapKey] = fi.LastWriteTimeUtc;
                     }
                 }
-                // Case B: Brand new file created or pasted
+                // Case B: Brand new file created or pasted (or placeholder moved)
                 else
                 {
+                    string parentRel = GetRelativePath(baseDir, currentDir);
+                    string parentMapKey = string.IsNullOrEmpty(prefix) ? parentRel : (prefix + "/" + parentRel);
+                    string currParentId = _folderIdMap.ContainsKey(parentMapKey) ? _folderIdMap[parentMapKey] : parentId;
+
+                    // Check if file was moved locally from another folder (e.g. into prev/)
+                    string previousFileId = null;
+                    string previousRelPath = null;
+                    foreach (var kvp in _fileIdMap)
+                    {
+                        if (Path.GetFileName(kvp.Key).Equals(fileName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            previousFileId = kvp.Value;
+                            previousRelPath = kvp.Key;
+                            break;
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(previousFileId))
+                    {
+                        string oldParentRel = Path.GetDirectoryName(previousRelPath).Replace("\\", "/");
+                        string oldParentId = _folderIdMap.ContainsKey(oldParentRel) ? _folderIdMap[oldParentRel] : "root";
+
+                        if (oldParentId != currParentId)
+                        {
+                            Console.WriteLine("\n[MOVE] Moved item detected: " + previousRelPath + " -> " + mapKey);
+                            Console.WriteLine("       Moving on Google Drive (FileId: " + previousFileId + ")...");
+                            SyncStateManager.UpdateState(true, "Moving: " + fileName, mapKey, 50, 0, 0);
+
+                            bool moved = _gdriveClient.MoveFile(previousFileId, oldParentId, currParentId);
+                            if (moved)
+                            {
+                                Console.WriteLine("[SUCCESS] Moved on Google Drive! (0 bytes re-uploaded)");
+                                string dummy;
+                                _fileIdMap.TryRemove(previousRelPath, out dummy);
+                                _fileIdMap[mapKey] = previousFileId;
+                                _fileLastSync[mapKey] = fi.LastWriteTimeUtc;
+                                SyncStateManager.UpdateState(true, "Moved: " + fileName, mapKey, 100, 0, 0, "📦 Moved: " + fileName);
+                                continue;
+                            }
+                        }
+                    }
+
                     if (!isReparsePoint && fi.Length > 0)
                     {
                         if (IsFileLocked(filePath)) continue;
 
-                        string parentRel = GetRelativePath(baseDir, currentDir);
-                        string parentMapKey = string.IsNullOrEmpty(prefix) ? parentRel : (prefix + "/" + parentRel);
-                        string currParentId = _folderIdMap.ContainsKey(parentMapKey) ? _folderIdMap[parentMapKey] : parentId;
-
                         Console.WriteLine("\n[UPLOAD] New file detected: " + mapKey);
                         Console.WriteLine("         Uploading to Google Drive (" + fi.Length + " bytes)...");
+                        SyncStateManager.UpdateState(true, "Uploading: " + fileName, mapKey, 20, 0, 0);
 
                         var sw = System.Diagnostics.Stopwatch.StartNew();
                         string fileId = _gdriveClient.UploadFile(filePath, currParentId);
@@ -733,6 +779,7 @@ public class GoatDaemon
                             Console.WriteLine("         Upload complete in " + sw.ElapsedMilliseconds + " ms! (FileId: " + fileId + ")");
                             _fileIdMap[mapKey] = fileId;
                             _fileLastSync[mapKey] = fi.LastWriteTimeUtc;
+                            SyncStateManager.UpdateState(true, "Uploaded: " + fileName, mapKey, 100, 0, 0, "⬆️ Uploaded: " + fileName);
 
                             // Record in manifest.tsv so it is remembered permanently
                             try

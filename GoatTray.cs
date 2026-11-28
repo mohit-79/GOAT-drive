@@ -69,6 +69,11 @@ public class GoatTray : Form
     private Label _lblTitle;
     private Label _lblStatus;
     private Panel _headerPanel;
+    private Panel _syncCard;
+    private Label _lblSyncDetail;
+    private ProgressBar _pbSyncProgress;
+    private ListBox _lstSyncActivities;
+    private int _tickCount = 0;
 
     // Easter Egg State
     private string _secretKeyBuffer = "";
@@ -95,12 +100,17 @@ public class GoatTray : Form
         LoadAccountInfoAsync();
 
         _pollTimer = new System.Windows.Forms.Timer();
-        _pollTimer.Interval = 10000;
+        _pollTimer.Interval = 1000;
         _pollTimer.Tick += (s, e) =>
         {
-            EnsureDaemonRunning();
+            _tickCount++;
             UpdateEngineStatusUi();
-            LoadAccountInfoAsync();
+            UpdateSyncStateUi();
+            if (_tickCount % 10 == 0)
+            {
+                EnsureDaemonRunning();
+                LoadAccountInfoAsync();
+            }
         };
         _pollTimer.Start();
     }
@@ -116,7 +126,7 @@ public class GoatTray : Form
         this.FormBorderStyle = FormBorderStyle.None;
         this.StartPosition = FormStartPosition.Manual;
         this.ShowInTaskbar = false;
-        this.Size = new Size(360, 520);
+        this.Size = new Size(360, 620);
         this.BackColor = Color.FromArgb(32, 33, 36);
         this.ForeColor = Color.White;
         this.TopMost = true;
@@ -343,8 +353,61 @@ public class GoatTray : Form
         quotaCard.Controls.Add(_quotaBar);
         this.Controls.Add(quotaCard);
 
+        // 3.5 Live Sync Activity Card
+        _syncCard = new Panel
+        {
+            Location = new Point(15, 252),
+            Size = new Size(330, 130),
+            BackColor = Color.FromArgb(45, 47, 50)
+        };
+
+        var lblSyncHeader = new Label
+        {
+            Text = "⚡ Live Sync Queue & Activity",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(200, 205, 210),
+            AutoSize = true,
+            Location = new Point(12, 8)
+        };
+
+        _lblSyncDetail = new Label
+        {
+            Text = "● All files up to date",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            ForeColor = Color.FromArgb(52, 168, 83),
+            AutoSize = true,
+            Location = new Point(12, 28)
+        };
+
+        _pbSyncProgress = new ProgressBar
+        {
+            Location = new Point(12, 50),
+            Size = new Size(306, 8),
+            Style = ProgressBarStyle.Continuous,
+            Maximum = 100,
+            Value = 0,
+            Visible = false
+        };
+
+        _lstSyncActivities = new ListBox
+        {
+            Location = new Point(12, 64),
+            Size = new Size(306, 56),
+            BackColor = Color.FromArgb(32, 33, 36),
+            ForeColor = Color.FromArgb(200, 205, 210),
+            BorderStyle = BorderStyle.None,
+            Font = new Font("Segoe UI", 8f, FontStyle.Regular),
+            IntegralHeight = false
+        };
+
+        _syncCard.Controls.Add(lblSyncHeader);
+        _syncCard.Controls.Add(_lblSyncDetail);
+        _syncCard.Controls.Add(_pbSyncProgress);
+        _syncCard.Controls.Add(_lstSyncActivities);
+        this.Controls.Add(_syncCard);
+
         // 4. Quick Actions (Folder / Web)
-        var btnOpenFolder = CreateButton("📁 Open Folder", new Point(15, 256), new Size(160, 38), Color.FromArgb(55, 58, 62));
+        var btnOpenFolder = CreateButton("📁 Open Folder", new Point(15, 390), new Size(160, 36), Color.FromArgb(55, 58, 62));
         btnOpenFolder.Click += (s, e) =>
         {
             HideFlyout();
@@ -352,7 +415,7 @@ public class GoatTray : Form
         };
         this.Controls.Add(btnOpenFolder);
 
-        var btnOpenWeb = CreateButton("🌐 Web View", new Point(185, 256), new Size(160, 38), Color.FromArgb(55, 58, 62));
+        var btnOpenWeb = CreateButton("🌐 Web View", new Point(185, 390), new Size(160, 36), Color.FromArgb(55, 58, 62));
         btnOpenWeb.Click += (s, e) =>
         {
             HideFlyout();
@@ -361,7 +424,7 @@ public class GoatTray : Form
         this.Controls.Add(btnOpenWeb);
 
         // 5. Choose Folders to Sync (Auto-Backup)
-        var btnChooseFolders = CreateButton("⚙️ Choose Folders to Sync...", new Point(15, 302), new Size(330, 38), Color.FromArgb(26, 115, 232));
+        var btnChooseFolders = CreateButton("⚙️ Choose Folders to Sync...", new Point(15, 432), new Size(330, 36), Color.FromArgb(26, 115, 232));
         btnChooseFolders.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         btnChooseFolders.Click += (s, e) =>
         {
@@ -371,7 +434,7 @@ public class GoatTray : Form
         this.Controls.Add(btnChooseFolders);
 
         // 6. Restore Backed-Up Folders from Cloud
-        var btnRestore = CreateButton("📥 Restore Folders from Cloud...", new Point(15, 348), new Size(330, 38), Color.FromArgb(46, 125, 50));
+        var btnRestore = CreateButton("📥 Restore Folders from Cloud...", new Point(15, 474), new Size(330, 36), Color.FromArgb(46, 125, 50));
         btnRestore.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         btnRestore.Click += (s, e) =>
         {
@@ -386,7 +449,7 @@ public class GoatTray : Form
             Text = "🚀 Start Goat Drive automatically on Windows sign-in",
             Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
             ForeColor = Color.FromArgb(220, 225, 230),
-            Location = new Point(18, 396),
+            Location = new Point(18, 518),
             Size = new Size(325, 24),
             Checked = AutoStartHelper.IsEnabled(),
             Cursor = Cursors.Hand
@@ -402,11 +465,11 @@ public class GoatTray : Form
         this.Controls.Add(_chkAutoStart);
 
         // 8. Refresh & Close Buttons
-        var btnRefresh = CreateButton("🔄 Refresh Quota", new Point(15, 432), new Size(160, 36), Color.FromArgb(42, 45, 48));
+        var btnRefresh = CreateButton("🔄 Refresh Quota", new Point(15, 550), new Size(160, 36), Color.FromArgb(42, 45, 48));
         btnRefresh.Click += (s, e) => LoadAccountInfoAsync();
         this.Controls.Add(btnRefresh);
 
-        var btnClose = CreateButton("Close", new Point(185, 432), new Size(160, 36), Color.FromArgb(42, 45, 48));
+        var btnClose = CreateButton("Close", new Point(185, 550), new Size(160, 36), Color.FromArgb(42, 45, 48));
         btnClose.Click += (s, e) => HideFlyout();
         this.Controls.Add(btnClose);
 
@@ -509,6 +572,8 @@ public class GoatTray : Form
         if (_chkAutoStart != null) _chkAutoStart.Checked = isAuto;
         if (_menuAutoStart != null) _menuAutoStart.Checked = isAuto;
 
+        UpdateSyncStateUi();
+
         var workingArea = Screen.PrimaryScreen.WorkingArea;
         this.Location = new Point(workingArea.Right - this.Width - 16, workingArea.Bottom - this.Height - 16);
         _allowVisible = true;
@@ -521,6 +586,68 @@ public class GoatTray : Form
     {
         _allowVisible = false;
         SetVisibleCore(false);
+    }
+
+    private void UpdateSyncStateUi()
+    {
+        try
+        {
+            if (this.IsDisposed) return;
+            var state = SyncStateManager.LoadState();
+            MethodInvoker inv = delegate
+            {
+                if (state.IsSyncing)
+                {
+                    string op = !string.IsNullOrEmpty(state.CurrentOperationText) ? state.CurrentOperationText : "Syncing changes...";
+                    if (!string.IsNullOrEmpty(state.CurrentItem))
+                    {
+                        op += " (" + state.CurrentItem + ")";
+                    }
+                    _lblSyncDetail.Text = "⚡ " + op;
+                    _lblSyncDetail.ForeColor = Color.FromArgb(26, 115, 232);
+                    _pbSyncProgress.Visible = true;
+                    _pbSyncProgress.Value = Math.Max(0, Math.Min(100, state.ProgressPercent));
+                }
+                else
+                {
+                    _lblSyncDetail.Text = "● All files up to date";
+                    _lblSyncDetail.ForeColor = Color.FromArgb(52, 168, 83);
+                    _pbSyncProgress.Visible = false;
+                }
+
+                if (state.RecentActivities != null && state.RecentActivities.Count > 0)
+                {
+                    bool changed = _lstSyncActivities.Items.Count != state.RecentActivities.Count;
+                    if (!changed)
+                    {
+                        for (int i = 0; i < state.RecentActivities.Count; i++)
+                        {
+                            if ((string)_lstSyncActivities.Items[i] != state.RecentActivities[i])
+                            {
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (changed)
+                    {
+                        _lstSyncActivities.BeginUpdate();
+                        _lstSyncActivities.Items.Clear();
+                        foreach (var act in state.RecentActivities)
+                        {
+                            _lstSyncActivities.Items.Add(act);
+                        }
+                        if (_lstSyncActivities.Items.Count > 0)
+                        {
+                            _lstSyncActivities.TopIndex = _lstSyncActivities.Items.Count - 1;
+                        }
+                        _lstSyncActivities.EndUpdate();
+                    }
+                }
+            };
+            if (this.InvokeRequired) this.BeginInvoke(inv); else inv();
+        }
+        catch {}
     }
 
     private void OpenGoatFolder()

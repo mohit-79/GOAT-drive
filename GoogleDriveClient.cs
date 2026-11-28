@@ -307,6 +307,35 @@ public class GoogleDriveClient
         }
     }
 
+    public bool MoveFile(string fileId, string oldParentId, string newParentId)
+    {
+        try
+        {
+            string token = GetValidToken();
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+            string url = string.Format("https://www.googleapis.com/drive/v3/files/{0}?addParents={1}&removeParents={2}",
+                fileId,
+                Uri.EscapeDataString(newParentId),
+                Uri.EscapeDataString(oldParentId));
+
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "PATCH";
+            req.Headers["Authorization"] = "Bearer " + token;
+            req.ContentType = "application/json; charset=UTF-8";
+            req.ContentLength = 0;
+
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            {
+                return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("[-] MoveFile error for " + fileId + ": " + ex.Message);
+            return false;
+        }
+    }
+
     public string FindFile(string fileName, string parentId = null)
     {
         try
@@ -584,5 +613,115 @@ public static class CloudBackupManifestManager
         sb.AppendLine("}");
 
         return client.SaveTextFileContent(MANIFEST_FILE_NAME, sb.ToString());
+    }
+}
+
+public class SyncStateSnapshot
+{
+    public bool IsSyncing;
+    public string CurrentOperationText = "All files up to date";
+    public string CurrentItem = "";
+    public int ProgressPercent = 100;
+    public int ProcessedCount = 0;
+    public int TotalCount = 0;
+    public List<string> RecentActivities = new List<string>();
+    public string LastUpdated = "";
+}
+
+public static class SyncStateManager
+{
+    private static readonly object _lock = new object();
+    private static string _stateFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "sync_state.json");
+
+    public static void UpdateState(bool isSyncing, string currentOp, string currentItem, int percent, int processed, int total, string newActivity = null)
+    {
+        try
+        {
+            lock (_lock)
+            {
+                var snapshot = LoadState();
+                snapshot.IsSyncing = isSyncing;
+                snapshot.CurrentOperationText = currentOp ?? (isSyncing ? "Syncing..." : "All files up to date");
+                snapshot.CurrentItem = currentItem ?? "";
+                snapshot.ProgressPercent = Math.Max(0, Math.Min(100, percent));
+                snapshot.ProcessedCount = processed;
+                snapshot.TotalCount = total;
+                snapshot.LastUpdated = DateTime.UtcNow.ToString("HH:mm:ss 'UTC'");
+
+                if (!string.IsNullOrEmpty(newActivity))
+                {
+                    snapshot.RecentActivities.Insert(0, newActivity);
+                    if (snapshot.RecentActivities.Count > 8)
+                    {
+                        snapshot.RecentActivities.RemoveAt(snapshot.RecentActivities.Count - 1);
+                    }
+                }
+
+                var sb = new StringBuilder();
+                sb.AppendLine("{");
+                sb.AppendFormat("  \"isSyncing\": {0},\n", snapshot.IsSyncing ? "true" : "false");
+                sb.AppendFormat("  \"currentOperationText\": \"{0}\",\n", EscapeJson(snapshot.CurrentOperationText));
+                sb.AppendFormat("  \"currentItem\": \"{0}\",\n", EscapeJson(snapshot.CurrentItem));
+                sb.AppendFormat("  \"progressPercent\": {0},\n", snapshot.ProgressPercent);
+                sb.AppendFormat("  \"processedCount\": {0},\n", snapshot.ProcessedCount);
+                sb.AppendFormat("  \"totalCount\": {0},\n", snapshot.TotalCount);
+                sb.AppendFormat("  \"lastUpdated\": \"{0}\",\n", EscapeJson(snapshot.LastUpdated));
+                sb.AppendLine("  \"recentActivities\": [");
+                for (int i = 0; i < snapshot.RecentActivities.Count; i++)
+                {
+                    sb.AppendFormat("    \"{0}\"", EscapeJson(snapshot.RecentActivities[i]));
+                    if (i < snapshot.RecentActivities.Count - 1) sb.Append(",");
+                    sb.AppendLine();
+                }
+                sb.AppendLine("  ]");
+                sb.AppendLine("}");
+
+                File.WriteAllText(_stateFile, sb.ToString(), Encoding.UTF8);
+            }
+        }
+        catch {}
+    }
+
+    public static SyncStateSnapshot LoadState()
+    {
+        var snap = new SyncStateSnapshot();
+        try
+        {
+            if (File.Exists(_stateFile))
+            {
+                string json = File.ReadAllText(_stateFile, Encoding.UTF8);
+                snap.IsSyncing = json.Contains("\"isSyncing\": true");
+                snap.CurrentOperationText = GoogleDriveClient.ExtractJsonValue(json, "currentOperationText");
+                snap.CurrentItem = GoogleDriveClient.ExtractJsonValue(json, "currentItem");
+                snap.LastUpdated = GoogleDriveClient.ExtractJsonValue(json, "lastUpdated");
+
+                var mPct = Regex.Match(json, "\"progressPercent\"\\s*:\\s*(\\d+)");
+                if (mPct.Success) { int val; if (int.TryParse(mPct.Groups[1].Value, out val)) snap.ProgressPercent = val; }
+
+                var mProc = Regex.Match(json, "\"processedCount\"\\s*:\\s*(\\d+)");
+                if (mProc.Success) { int val; if (int.TryParse(mProc.Groups[1].Value, out val)) snap.ProcessedCount = val; }
+
+                var mTot = Regex.Match(json, "\"totalCount\"\\s*:\\s*(\\d+)");
+                if (mTot.Success) { int val; if (int.TryParse(mTot.Groups[1].Value, out val)) snap.TotalCount = val; }
+
+                var actBlock = Regex.Match(json, "\"recentActivities\"\\s*:\\s*\\[([^\\]]*)\\]");
+                if (actBlock.Success)
+                {
+                    var items = Regex.Matches(actBlock.Groups[1].Value, "\"([^\"]+)\"");
+                    foreach (Match m in items)
+                    {
+                        snap.RecentActivities.Add(m.Groups[1].Value.Replace("\\\"", "\""));
+                    }
+                }
+            }
+        }
+        catch {}
+        return snap;
+    }
+
+    private static string EscapeJson(string str)
+    {
+        if (str == null) return "";
+        return str.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
     }
 }
