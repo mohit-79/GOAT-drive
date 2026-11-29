@@ -63,6 +63,7 @@ public class GoatTray : Form
     private System.Windows.Forms.Timer _pollTimer;
 
     private ComboBox _cmbAccounts;
+    private ToolStripMenuItem _menuOpenFolder;
     private ToolStripMenuItem _menuAccounts;
     private ToolStripMenuItem _menuPauseSync;
     private bool _suppressAccountSwitchEvent = false;
@@ -99,8 +100,10 @@ public class GoatTray : Form
 
     public GoatTray()
     {
+        AccountManager.RegisterAllExplorerDrives();
+        var active = AccountManager.GetActiveAccount();
         string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        _syncRoot = Path.Combine(userHome, "Goat Drive");
+        _syncRoot = !string.IsNullOrEmpty(active.SyncRoot) ? active.SyncRoot : Path.Combine(userHome, "Goat Drive");
 
         InitializeComponent();
         EnsureDaemonRunning();
@@ -162,7 +165,8 @@ public class GoatTray : Form
         _trayMenu.ForeColor = Color.White;
         _trayMenu.RenderMode = ToolStripRenderMode.System;
 
-        _trayMenu.Items.Add("📁 Open Goat Drive", null, (s, e) => OpenGoatFolder());
+        _menuOpenFolder = new ToolStripMenuItem("📁 Open Goat Drive", null, (s, e) => OpenGoatFolder());
+        _trayMenu.Items.Add(_menuOpenFolder);
         _trayMenu.Items.Add("🌐 Open Google Drive Web", null, (s, e) => OpenWebDrive());
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add("⚙️ Choose Folders to Sync...", null, (s, e) => ShowFolderSyncDialog());
@@ -184,6 +188,7 @@ public class GoatTray : Form
         _trayMenu.Opening += (s, e) =>
         {
             PopulateTrayAccountsMenu();
+            RefreshTrayFolderMenu();
             if (_menuPauseSync != null)
             {
                 bool isP = SyncStateManager.IsPaused();
@@ -865,9 +870,19 @@ public class GoatTray : Form
         catch {}
     }
 
-    private void OpenGoatFolder()
+    private void OpenGoatFolder(string targetRoot = null)
     {
-        try { if (Directory.Exists(_syncRoot)) Process.Start("explorer.exe", _syncRoot); } catch {}
+        try
+        {
+            if (string.IsNullOrEmpty(targetRoot))
+            {
+                var active = AccountManager.GetActiveAccount();
+                targetRoot = !string.IsNullOrEmpty(active.SyncRoot) ? active.SyncRoot : _syncRoot;
+            }
+            if (!Directory.Exists(targetRoot)) Directory.CreateDirectory(targetRoot);
+            Process.Start("explorer.exe", targetRoot);
+        }
+        catch {}
     }
 
     private void OpenWebDrive()
@@ -912,6 +927,23 @@ public class GoatTray : Form
         _menuAccounts.DropDownItems.Add(new ToolStripSeparator());
         _menuAccounts.DropDownItems.Add("➕ Add Another Google Account...", null, (s, e) => ShowAddAccountDialog());
         _menuAccounts.DropDownItems.Add("⚙️ Manage Accounts...", null, (s, e) => ShowManageAccountsDialog());
+    }
+
+    private void RefreshTrayFolderMenu()
+    {
+        if (_menuOpenFolder == null) return;
+        _menuOpenFolder.DropDownItems.Clear();
+        var accounts = AccountManager.LoadAccounts();
+        if (accounts.Count > 1)
+        {
+            foreach (var acc in accounts)
+            {
+                string path = !string.IsNullOrEmpty(acc.SyncRoot) ? acc.SyncRoot : AccountManager.GetDefaultSyncRoot(acc.Email);
+                var subItem = new ToolStripMenuItem("📁 " + acc.DisplayName + " (" + acc.Email + ")");
+                subItem.Click += (s, e) => OpenGoatFolder(path);
+                _menuOpenFolder.DropDownItems.Add(subItem);
+            }
+        }
     }
 
     private void RefreshAccountSwitcherItems()
@@ -976,6 +1008,7 @@ public class GoatTray : Form
 
             if (AccountManager.SwitchActiveAccount(email))
             {
+                AccountManager.RegisterAllExplorerDrives();
                 var active = AccountManager.GetActiveAccount();
                 _lblName.Text = active.DisplayName;
                 _lblEmail.Text = active.Email;
