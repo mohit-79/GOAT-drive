@@ -876,8 +876,8 @@ public class GoatTray : Form
         {
             if (string.IsNullOrEmpty(targetRoot))
             {
-                var active = AccountManager.GetActiveAccount();
-                targetRoot = !string.IsNullOrEmpty(active.SyncRoot) ? active.SyncRoot : _syncRoot;
+                string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                targetRoot = Path.Combine(userHome, "Goat Drive");
             }
             if (!Directory.Exists(targetRoot)) Directory.CreateDirectory(targetRoot);
             Process.Start("explorer.exe", targetRoot);
@@ -1014,18 +1014,60 @@ public class GoatTray : Form
                 _lblEmail.Text = active.Email;
                 if (!string.IsNullOrEmpty(active.QuotaDisplay)) _lblQuota.Text = active.QuotaDisplay;
                 if (active.QuotaPercent > 0) _quotaBar.Value = Math.Min(100, active.QuotaPercent);
-                if (!string.IsNullOrEmpty(active.SyncRoot)) _syncRoot = active.SyncRoot;
+
+                string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                _syncRoot = Path.Combine(userHome, "Goat Drive");
+
+                // Instantly update Queue Tree and Status UI on UI thread (< 20ms)
+                if (_tvQueueTree != null)
+                {
+                    _tvQueueTree.BeginUpdate();
+                    _tvQueueTree.Nodes.Clear();
+                    var rootNode = new TreeNode("👤 Active Account: " + active.DisplayName + " (" + active.Email + ")")
+                    {
+                        ForeColor = Color.LightSkyBlue
+                    };
+                    rootNode.Nodes.Add(new TreeNode("⚡ Sync engine profile switched to " + active.DisplayName) { ForeColor = Color.FromArgb(170, 175, 185) });
+                    _tvQueueTree.Nodes.Add(rootNode);
+                    _tvQueueTree.ExpandAll();
+                    _tvQueueTree.EndUpdate();
+                }
+
+                if (_lblStatus != null)
+                {
+                    _lblStatus.Text = "Switched to " + active.DisplayName;
+                    _lblStatus.ForeColor = Color.FromArgb(129, 201, 149);
+                }
+                if (_lblSyncDetail != null)
+                {
+                    _lblSyncDetail.Text = active.Email;
+                }
+                if (_pbSyncProgress != null)
+                {
+                    _pbSyncProgress.Value = 100;
+                }
 
                 RefreshAccountSwitcherItems();
+                RefreshTrayFolderMenu();
 
-                // Restart daemon silently so it rebinds to active token, manifest, and settings
-                RestartDaemonSilently();
-
-                LoadAccountInfoAsync();
+                // Restart daemon asynchronously so it never blocks or freezes UI thread
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    RestartDaemonSilently();
+                    try
+                    {
+                        this.BeginInvoke(new Action(() =>
+                        {
+                            UpdateSyncStateUi();
+                            LoadAccountInfoAsync();
+                        }));
+                    }
+                    catch {}
+                });
 
                 if (_trayIcon != null)
                 {
-                    _trayIcon.ShowBalloonTip(3000, "Goat Drive", "Switched active account to:\n" + active.Email, ToolTipIcon.Info);
+                    _trayIcon.ShowBalloonTip(2000, "Goat Drive", "Switched active account to:\n" + active.Email, ToolTipIcon.Info);
                 }
             }
         }

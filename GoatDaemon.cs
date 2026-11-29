@@ -312,6 +312,50 @@ public class GoatDaemon
     private static ConcurrentDictionary<string, string> _fileIdMap = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     private static ConcurrentDictionary<string, DateTime> _fileLastSync = new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
     private static HashSet<string> _skippedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private static ConcurrentDictionary<string, GoogleDriveClient> _accountClients = new ConcurrentDictionary<string, GoogleDriveClient>(StringComparer.OrdinalIgnoreCase);
+
+    public static string GetAccountFolderName(AccountProfile acc)
+    {
+        return (!string.IsNullOrEmpty(acc.DisplayName) ? acc.DisplayName : "Account") + " (" + acc.Email + ")";
+    }
+
+    public static GoogleDriveClient GetClientForPath(string path)
+    {
+        if (!string.IsNullOrEmpty(path))
+        {
+            string norm = path.Replace("\\", "/").Trim('/');
+            foreach (var kvp in _accountClients)
+            {
+                if (norm.StartsWith(kvp.Key, StringComparison.OrdinalIgnoreCase) ||
+                    norm.Contains("/" + kvp.Key + "/") ||
+                    norm.Contains(kvp.Key))
+                {
+                    return kvp.Value;
+                }
+            }
+        }
+        return _gdriveClient;
+    }
+
+    public static string GetManifestForPath(string path)
+    {
+        string baseDir = AccountManager.GetAppBaseDir();
+        if (!string.IsNullOrEmpty(path))
+        {
+            string norm = path.Replace("\\", "/").Trim('/');
+            var allAccounts = AccountManager.LoadAccounts();
+            foreach (var acc in allAccounts)
+            {
+                string fName = GetAccountFolderName(acc);
+                if (norm.StartsWith(fName, StringComparison.OrdinalIgnoreCase) ||
+                    norm.Contains(acc.Email))
+                {
+                    return Path.Combine(baseDir, acc.ManifestFile);
+                }
+            }
+        }
+        return _manifestPath;
+    }
 
     private static string SanitizePathPart(string name)
     {
@@ -443,56 +487,16 @@ public class GoatDaemon
     {
         try
         {
-            if (string.IsNullOrEmpty(acc.SyncRoot)) return;
-            if (!Directory.Exists(acc.SyncRoot)) Directory.CreateDirectory(acc.SyncRoot);
-
             string baseDir = AccountManager.GetAppBaseDir();
+            string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string accFolderName = GetAccountFolderName(acc);
+            string accFolder = Path.Combine(userHome, "Goat Drive", accFolderName);
+            if (!Directory.Exists(accFolder)) Directory.CreateDirectory(accFolder);
+
             string mPath = Path.Combine(baseDir, acc.ManifestFile);
             if (!File.Exists(mPath) || File.ReadAllLines(mPath).Length < 2)
             {
-                PopulateInitialManifestFromCloud(client, mPath, acc.SyncRoot);
-            }
-
-            if (File.Exists(mPath))
-            {
-                string[] lines = File.ReadAllLines(mPath, Encoding.UTF8);
-                // Create directories
-                foreach (string line in lines)
-                {
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-                    string[] parts = line.Split('\t');
-                    if (parts.Length < 4) continue;
-                    if (parts[0] == "DIR")
-                    {
-                        string relPath = parts[1];
-                        if (relPath.StartsWith("Desktop") || relPath.StartsWith("Documents") || relPath.StartsWith("Pictures")) continue;
-                        string dPath = Path.Combine(acc.SyncRoot, relPath);
-                        if (!Directory.Exists(dPath)) Directory.CreateDirectory(dPath);
-                    }
-                }
-
-                // Create placeholders
-                foreach (string line in lines)
-                {
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-                    string[] parts = line.Split('\t');
-                    if (parts.Length < 4) continue;
-                    if (parts[0] == "FILE")
-                    {
-                        string relPath = parts[1];
-                        if (relPath.StartsWith("Desktop/") || relPath.StartsWith("Documents/") || relPath.StartsWith("Pictures/")) continue;
-                        long size;
-                        long.TryParse(parts[2], out size);
-                        string fileId = parts[3];
-
-                        string fullPath = Path.Combine(acc.SyncRoot, relPath);
-                        string parentDir = Path.GetDirectoryName(fullPath);
-                        string fileName = Path.GetFileName(fullPath);
-
-                        if (!Directory.Exists(parentDir)) Directory.CreateDirectory(parentDir);
-                        CreatePlaceholder(parentDir, fileName, size, fileId);
-                    }
-                }
+                PopulateInitialManifestFromCloud(client, mPath, accFolder);
             }
         }
         catch (Exception ex)
@@ -508,10 +512,10 @@ public class GoatDaemon
         // Register all account drives in Windows File Explorer navigation pane
         AccountManager.RegisterAllExplorerDrives();
 
-        var activeAcc = AccountManager.GetActiveAccount();
         string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        _syncRoot = !string.IsNullOrEmpty(activeAcc.SyncRoot) ? activeAcc.SyncRoot : Path.Combine(userHome, "Goat Drive");
+        _syncRoot = Path.Combine(userHome, "Goat Drive");
 
+        var activeAcc = AccountManager.GetActiveAccount();
         Console.WriteLine("============================================================");
         Console.WriteLine("🐐 GOAT DRIVE: IN-PLACE SYNC & FOLDER BACKUP ENGINE");
         Console.WriteLine("Active Account: " + activeAcc.DisplayName + " (" + activeAcc.Email + ")");
@@ -529,6 +533,22 @@ public class GoatDaemon
 
         _settingsPath = Path.Combine(baseDir, activeAcc.SettingsFile);
         if (!File.Exists(_settingsPath)) _settingsPath = Path.Combine(baseDir, "synced_folders.json");
+
+        // Populate clients for all configured accounts
+        try
+        {
+            var allAccs = AccountManager.LoadAccounts();
+            foreach (var acc in allAccs)
+            {
+                string tPath = Path.Combine(baseDir, acc.TokenFile);
+                if (!File.Exists(tPath)) tPath = Path.Combine(baseDir, "token.json");
+                var cl = new GoogleDriveClient(tPath);
+                try { cl.GetValidToken(); } catch {}
+                _accountClients[acc.Email] = cl;
+                _accountClients[GetAccountFolderName(acc)] = cl;
+            }
+        }
+        catch {}
 
         _folderIdMap[""] = "root";
 
@@ -589,93 +609,107 @@ public class GoatDaemon
             var allAccounts = AccountManager.LoadAccounts();
             foreach (var acc in allAccounts)
             {
-                string tPath = Path.Combine(baseDir, acc.TokenFile);
-                if (!File.Exists(tPath)) tPath = Path.Combine(baseDir, "token.json");
-                var cl = new GoogleDriveClient(tPath);
+                GoogleDriveClient cl;
+                if (!_accountClients.TryGetValue(acc.Email, out cl))
+                {
+                    string tPath = Path.Combine(baseDir, acc.TokenFile);
+                    if (!File.Exists(tPath)) tPath = Path.Combine(baseDir, "token.json");
+                    cl = new GoogleDriveClient(tPath);
+                }
                 EnsurePlaceholdersForAccount(acc, cl);
             }
         }
         catch {}
 
-        // 3. Ingest existing placeholders from manifest and populate mapping
-        if (File.Exists(_manifestPath))
+        // 3. Ingest existing placeholders from all accounts' manifests
+        int totalDirCount = 0;
+        int totalFileCount = 0;
+        try
         {
-            Console.WriteLine("[3] Processing " + Path.GetFileName(_manifestPath) + "...");
-            string[] lines = File.ReadAllLines(_manifestPath, Encoding.UTF8);
-            int dirCount = 0;
-            int fileCount = 0;
-
-            foreach (string line in lines)
+            var allAccounts = AccountManager.LoadAccounts();
+            foreach (var acc in allAccounts)
             {
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                string[] parts = line.Split('\t');
-                if (parts.Length < 4) continue;
+                string mPath = Path.Combine(baseDir, acc.ManifestFile);
+                if (!File.Exists(mPath)) continue;
 
-                if (parts[0] == "DIR")
+                string accSub = GetAccountFolderName(acc);
+                _folderIdMap[accSub] = "root";
+
+                string accDir = Path.Combine(_syncRoot, accSub);
+                if (!Directory.Exists(accDir)) Directory.CreateDirectory(accDir);
+
+                Console.WriteLine("[3] Processing " + Path.GetFileName(mPath) + " for " + acc.Email + "...");
+                string[] lines = File.ReadAllLines(mPath, Encoding.UTF8);
+
+                foreach (string line in lines)
                 {
-                    string relPath = parts[1];
-                    string dirId = parts[3];
-                    _folderIdMap[relPath] = dirId;
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    string[] parts = line.Split('\t');
+                    if (parts.Length < 4) continue;
 
-                    if (relPath.StartsWith("Desktop") || relPath.StartsWith("Documents") || relPath.StartsWith("Pictures"))
+                    if (parts[0] == "DIR")
                     {
-                        continue;
-                    }
+                        string rel = parts[1].Trim('/', '\\');
+                        string dirId = parts[3];
+                        string mapKey = accSub + "/" + rel;
+                        _folderIdMap[mapKey] = dirId;
 
-                    string dirPath = Path.Combine(_syncRoot, relPath);
-                    if (!Directory.Exists(dirPath))
-                    {
-                        Directory.CreateDirectory(dirPath);
-                    }
-                    dirCount++;
-                }
-            }
+                        if (rel.StartsWith("Desktop") || rel.StartsWith("Documents") || rel.StartsWith("Pictures")) continue;
 
-            foreach (string line in lines)
-            {
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                string[] parts = line.Split('\t');
-                if (parts.Length < 4) continue;
-
-                if (parts[0] == "FILE")
-                {
-                    string relPath = parts[1];
-                    long size;
-                    long.TryParse(parts[2], out size);
-                    string fileId = parts[3];
-
-                    _fileIdMap[relPath] = fileId;
-
-                    if (relPath.StartsWith("Desktop/") || relPath.StartsWith("Documents/") || relPath.StartsWith("Pictures/"))
-                    {
-                        continue;
-                    }
-
-                    string fullPath = Path.Combine(_syncRoot, relPath);
-                    string parentDir = Path.GetDirectoryName(fullPath);
-                    string fileName = Path.GetFileName(fullPath);
-
-                    if (File.Exists(fullPath))
-                    {
-                        _fileLastSync[relPath] = File.GetLastWriteTimeUtc(fullPath);
-                    }
-                    else
-                    {
-                        _fileLastSync[relPath] = DateTime.UtcNow;
-                    }
-
-                    if (!Directory.Exists(parentDir))
-                    {
-                        Directory.CreateDirectory(parentDir);
-                    }
-
-                    if (CreatePlaceholder(parentDir, fileName, size, fileId))
-                    {
-                        fileCount++;
+                        string dirPath = Path.Combine(_syncRoot, accSub, rel.Replace('/', '\\'));
+                        if (!Directory.Exists(dirPath))
+                        {
+                            Directory.CreateDirectory(dirPath);
+                        }
+                        totalDirCount++;
                     }
                 }
+
+                foreach (string line in lines)
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    string[] parts = line.Split('\t');
+                    if (parts.Length < 4) continue;
+
+                    if (parts[0] == "FILE")
+                    {
+                        string rel = parts[1].Trim('/', '\\');
+                        long size;
+                        long.TryParse(parts[2], out size);
+                        string fileId = parts[3];
+                        string mapKey = accSub + "/" + rel;
+
+                        _fileIdMap[mapKey] = fileId;
+
+                        if (rel.StartsWith("Desktop/") || rel.StartsWith("Documents/") || rel.StartsWith("Pictures/")) continue;
+
+                        string fullPath = Path.Combine(_syncRoot, accSub, rel.Replace('/', '\\'));
+                        string parentDir = Path.GetDirectoryName(fullPath);
+                        string fileName = Path.GetFileName(fullPath);
+
+                        if (File.Exists(fullPath))
+                        {
+                            _fileLastSync[mapKey] = File.GetLastWriteTimeUtc(fullPath);
+                        }
+                        else
+                        {
+                            _fileLastSync[mapKey] = DateTime.UtcNow;
+                        }
+
+                        if (!Directory.Exists(parentDir)) Directory.CreateDirectory(parentDir);
+
+                        if (CreatePlaceholder(parentDir, fileName, size, fileId))
+                        {
+                            totalFileCount++;
+                        }
+                    }
+                }
             }
-            Console.WriteLine("[+] Loaded " + dirCount + " directories and " + fileCount + " placeholders (" + _fileIdMap.Count + " tracked files)!");
+            Console.WriteLine("[+] Loaded " + totalDirCount + " directories and " + totalFileCount + " placeholders (" + _fileIdMap.Count + " tracked files) across all accounts!");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("[-] Manifest ingestion error: " + ex.Message);
         }
 
         // Initialize event-driven FileSystemWatchers on sync root and external folders
@@ -1259,6 +1293,9 @@ public class GoatDaemon
         try
         {
             string opCode = GetOpCode(task.Type);
+            var client = GetClientForPath(task.LocalPath ?? task.MapKey);
+            string manifestPath = GetManifestForPath(task.LocalPath ?? task.MapKey);
+
             switch (task.Type)
             {
                 case SyncActionType.CreateFolder:
@@ -1266,13 +1303,12 @@ public class GoatDaemon
                     string currParentId = _folderIdMap.ContainsKey(task.ParentMapKey) ? _folderIdMap[task.ParentMapKey] : task.FallbackParentId;
                     SyncStateManager.UpdateState(true, "[CTC-DIR] Creating folder: " + task.Name, task.MapKey, currentPct, processed, total, null, "CTC-DIR", "0 KB/s", 0, 0, 0, BuildQueuedItemsList(allTasks, taskIndex, 0));
 
-                    string newFolderId = _gdriveClient.CreateFolder(task.Name, currParentId);
+                    string newFolderId = client.CreateFolder(task.Name, currParentId);
                     if (!string.IsNullOrEmpty(newFolderId) && newFolderId != "FORBIDDEN_PARENT")
                     {
                         _folderIdMap[task.MapKey] = newFolderId;
                         try
                         {
-                            string manifestPath = _manifestPath;
                             File.AppendAllText(manifestPath, string.Format("DIR\t{0}\t0\t{1}\n", task.MapKey.Replace("\\", "/"), newFolderId), Encoding.UTF8);
                         }
                         catch {}
@@ -1296,7 +1332,7 @@ public class GoatDaemon
                     if (oldParentId != currParentId)
                     {
                         SyncStateManager.UpdateState(true, "[CTC-MOVE] Moving: " + task.Name, task.MapKey, currentPct, processed, total, null, "CTC-MOVE", "0 KB/s", 0, 0, 0, BuildQueuedItemsList(allTasks, taskIndex, 0));
-                        bool moved = _gdriveClient.MoveFile(task.ExistingFileId, oldParentId, currParentId);
+                        bool moved = client.MoveFile(task.ExistingFileId, oldParentId, currParentId);
                         if (moved)
                         {
                             int endPct = (int)(((double)processed / total) * 100);
@@ -1339,7 +1375,7 @@ public class GoatDaemon
                         );
                     };
 
-                    bool ok = _gdriveClient.UpdateFile(task.ExistingFileId, task.LocalPath, progCb);
+                    bool ok = client.UpdateFile(task.ExistingFileId, task.LocalPath, progCb);
                     if (ok)
                     {
                         _fileLastSync[task.MapKey] = task.LastWriteTimeUtc;
@@ -1378,14 +1414,13 @@ public class GoatDaemon
                         );
                     };
 
-                    string fileId = _gdriveClient.UploadFile(task.LocalPath, currParentId, progCb);
+                    string fileId = client.UploadFile(task.LocalPath, currParentId, progCb);
                     if (!string.IsNullOrEmpty(fileId) && fileId != "FORBIDDEN_PARENT")
                     {
                         _fileIdMap[task.MapKey] = fileId;
                         _fileLastSync[task.MapKey] = task.LastWriteTimeUtc;
                         try
                         {
-                            string manifestPath = _manifestPath;
                             File.AppendAllText(manifestPath, string.Format("FILE\t{0}\t{1}\t{2}\n", task.MapKey, task.FileLength, fileId));
                         }
                         catch {}
@@ -1412,7 +1447,7 @@ public class GoatDaemon
                     SyncStateManager.UpdateState(true, "[PTC-DEL] Trashing: " + task.Name, task.MapKey, currentPct, processed, total, null, "PTC-DEL", "0 KB/s", 0, 0, 0, BuildQueuedItemsList(allTasks, taskIndex, 0));
                     Console.WriteLine("\n[TRASH] Missing local file detected: " + task.MapKey);
                     Console.WriteLine("        Moving to Google Drive Trash (FileId: " + task.ExistingFileId + ")...");
-                    bool ok = _gdriveClient.TrashItem(task.ExistingFileId);
+                    bool ok = client.TrashItem(task.ExistingFileId);
                     if (ok)
                     {
                         Console.WriteLine("[SUCCESS] Moved to Google Drive Trash (Recycle Bin)!");
@@ -1429,7 +1464,7 @@ public class GoatDaemon
                     _fileIdMap.TryRemove(task.MapKey, out dummy);
                     DateTime dummyDt;
                     _fileLastSync.TryRemove(task.MapKey, out dummyDt);
-                    RemoveFromManifest(task.ExistingFileId);
+                    RemoveFromManifest(task.ExistingFileId, manifestPath);
                     break;
                 }
             }
@@ -1540,23 +1575,49 @@ public class GoatDaemon
         }
     }
 
-    private static void RemoveFromManifest(string fileId)
+    private static void RemoveFromManifest(string fileId, string targetManifestPath = null)
     {
         try
         {
-            string manifestPath = _manifestPath;
-            if (File.Exists(manifestPath))
+            var paths = new List<string>();
+            if (!string.IsNullOrEmpty(targetManifestPath) && File.Exists(targetManifestPath))
             {
-                var lines = File.ReadAllLines(manifestPath);
-                var kept = new List<string>();
-                foreach (var line in lines)
+                paths.Add(targetManifestPath);
+            }
+            else
+            {
+                string baseDir = AccountManager.GetAppBaseDir();
+                foreach (var acc in AccountManager.LoadAccounts())
                 {
-                    if (!line.Contains("\t" + fileId))
+                    string m = Path.Combine(baseDir, acc.ManifestFile);
+                    if (File.Exists(m) && !paths.Contains(m)) paths.Add(m);
+                }
+                if (File.Exists(_manifestPath) && !paths.Contains(_manifestPath)) paths.Add(_manifestPath);
+            }
+
+            foreach (var manifestPath in paths)
+            {
+                if (File.Exists(manifestPath))
+                {
+                    var lines = File.ReadAllLines(manifestPath);
+                    var kept = new List<string>();
+                    bool removed = false;
+                    foreach (var line in lines)
                     {
-                        kept.Add(line);
+                        if (line.Contains("\t" + fileId))
+                        {
+                            removed = true;
+                        }
+                        else
+                        {
+                            kept.Add(line);
+                        }
+                    }
+                    if (removed)
+                    {
+                        File.WriteAllLines(manifestPath, kept.ToArray(), Encoding.UTF8);
                     }
                 }
-                File.WriteAllLines(manifestPath, kept.ToArray(), Encoding.UTF8);
             }
         }
         catch {}
@@ -1759,7 +1820,8 @@ public class GoatDaemon
 
             Console.WriteLine("            Downloading from Google Drive API (FileId: " + fileId + ")...");
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            byte[] fileBytes = _gdriveClient.DownloadFile(fileId);
+            var client = GetClientForPath(path);
+            byte[] fileBytes = client.DownloadFile(fileId);
             sw.Stop();
 
             if (fileBytes == null)

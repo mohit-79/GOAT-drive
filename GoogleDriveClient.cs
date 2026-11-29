@@ -1420,129 +1420,122 @@ public class AccountManager
             var accounts = LoadAccounts();
             string baseDir = GetAppBaseDir();
             string iconPath = Path.Combine(baseDir, "goat.ico");
+            string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string primarySyncRoot = Path.Combine(userHome, "Goat Drive");
 
-            // Clean up legacy single-drive CLSID from NameSpace
+            if (!Directory.Exists(primarySyncRoot))
+            {
+                try { Directory.CreateDirectory(primarySyncRoot); } catch {}
+            }
+
+            // Register primary Goat Drive CLSID (matches HKLM SyncRootManager for native Status Column)
+            string mainClsid = "{7B89745C-46C1-4D69-8089-B6E7DDF0C782}";
+            string clsidSubKey = @"Software\Classes\CLSID\" + mainClsid;
+
+            using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey))
+            {
+                if (k != null)
+                {
+                    k.SetValue("", "Goat Drive", RegistryValueKind.String);
+                    k.SetValue("System.IsPinnedToNameSpaceTree", 1, RegistryValueKind.DWord);
+                    k.SetValue("SortOrderIndex", 65, RegistryValueKind.DWord);
+                }
+            }
+
+            using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey + @"\DefaultIcon"))
+            {
+                if (k != null && File.Exists(iconPath))
+                {
+                    k.SetValue("", iconPath + ",0", RegistryValueKind.String);
+                }
+            }
+
+            using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey + @"\InProcServer32"))
+            {
+                if (k != null)
+                {
+                    k.SetValue("", @"%SystemRoot%\system32\shell32.dll", RegistryValueKind.ExpandString);
+                }
+            }
+
+            using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey + @"\Instance"))
+            {
+                if (k != null)
+                {
+                    k.SetValue("CLSID", SHELL_FOLDER_SHORTCUT_CLSID, RegistryValueKind.String);
+                }
+            }
+            using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey + @"\Instance\InitPropertyBag"))
+            {
+                if (k != null)
+                {
+                    k.SetValue("Attributes", 17, RegistryValueKind.DWord);
+                    k.SetValue("TargetFolderPath", primarySyncRoot, RegistryValueKind.ExpandString);
+                }
+            }
+
+            using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey + @"\ShellFolder"))
+            {
+                if (k != null)
+                {
+                    k.SetValue("Attributes", unchecked((int)0xF080004D), RegistryValueKind.DWord);
+                    k.SetValue("FolderValueFlags", 40, RegistryValueKind.DWord);
+                }
+            }
+
+            using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\" + mainClsid))
+            {
+                if (k != null)
+                {
+                    k.SetValue("", "Goat Drive", RegistryValueKind.String);
+                }
+            }
+
+            using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel"))
+            {
+                if (k != null)
+                {
+                    k.SetValue(mainClsid, 1, RegistryValueKind.DWord);
+                }
+            }
+
+            // Clean up any dynamic/legacy per-account CLSIDs from Desktop\NameSpace to keep Explorer clean
             try
             {
                 using (var nsKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace", true))
                 {
-                    if (nsKey != null) nsKey.DeleteSubKeyTree("{7B89745C-46C1-4D69-8089-B6E7DDF0C782}", false);
+                    if (nsKey != null)
+                    {
+                        foreach (var subKeyName in nsKey.GetSubKeyNames())
+                        {
+                            if (!subKeyName.Equals(mainClsid, StringComparison.OrdinalIgnoreCase))
+                            {
+                                foreach (var acc in accounts)
+                                {
+                                    if (subKeyName.Equals(GetAccountClsid(acc.Email), StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        try { nsKey.DeleteSubKeyTree(subKeyName, false); } catch {}
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             catch {}
 
+            // Ensure isolated folder for each account inside primarySyncRoot
             foreach (var acc in accounts)
             {
                 if (string.IsNullOrEmpty(acc.Email)) continue;
 
-                string clsid = GetAccountClsid(acc.Email);
-                string syncRoot = acc.SyncRoot;
-                if (string.IsNullOrEmpty(syncRoot))
-                {
-                    syncRoot = GetDefaultSyncRoot(acc.Email);
-                    acc.SyncRoot = syncRoot;
-                }
+                string folderName = (!string.IsNullOrEmpty(acc.DisplayName) ? acc.DisplayName : "Account") + " (" + acc.Email + ")";
+                string accSyncRoot = Path.Combine(primarySyncRoot, folderName);
+                acc.SyncRoot = accSyncRoot;
 
-                if (!Directory.Exists(syncRoot))
+                if (!Directory.Exists(accSyncRoot))
                 {
-                    try { Directory.CreateDirectory(syncRoot); } catch {}
-                }
-
-                string displayName = "Goat Drive (" + acc.Email + ")";
-                string clsidSubKey = @"Software\Classes\CLSID\" + clsid;
-
-                // 1. Base CLSID Key
-                using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey))
-                {
-                    if (k != null)
-                    {
-                        k.SetValue("", displayName, RegistryValueKind.String);
-                        k.SetValue("System.IsPinnedToNameSpaceTree", 1, RegistryValueKind.DWord);
-                        k.SetValue("SortOrderIndex", 66, RegistryValueKind.DWord);
-                    }
-                }
-
-                // 2. DefaultIcon
-                using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey + @"\DefaultIcon"))
-                {
-                    if (k != null && File.Exists(iconPath))
-                    {
-                        k.SetValue("", iconPath + ",0", RegistryValueKind.String);
-                    }
-                }
-
-                // 3. InProcServer32
-                using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey + @"\InProcServer32"))
-                {
-                    if (k != null)
-                    {
-                        k.SetValue("", @"%SystemRoot%\system32\shell32.dll", RegistryValueKind.ExpandString);
-                    }
-                }
-
-                // 4. Instance Definition
-                using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey + @"\Instance"))
-                {
-                    if (k != null)
-                    {
-                        k.SetValue("CLSID", SHELL_FOLDER_SHORTCUT_CLSID, RegistryValueKind.String);
-                    }
-                }
-                using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey + @"\Instance\InitPropertyBag"))
-                {
-                    if (k != null)
-                    {
-                        k.SetValue("Attributes", 17, RegistryValueKind.DWord);
-                        k.SetValue("TargetFolderPath", syncRoot, RegistryValueKind.ExpandString);
-                    }
-                }
-
-                // 5. ShellFolder Flags
-                using (var k = Registry.CurrentUser.CreateSubKey(clsidSubKey + @"\ShellFolder"))
-                {
-                    if (k != null)
-                    {
-                        k.SetValue("Attributes", unchecked((int)0xF080004D), RegistryValueKind.DWord);
-                        k.SetValue("FolderValueFlags", 40, RegistryValueKind.DWord);
-                    }
-                }
-
-                // 6. Pin to Explorer Desktop NameSpace
-                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\" + clsid))
-                {
-                    if (k != null)
-                    {
-                        k.SetValue("", displayName, RegistryValueKind.String);
-                    }
-                }
-
-                // 7. Hide on Desktop icon area (sidebar only)
-                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel"))
-                {
-                    if (k != null)
-                    {
-                        k.SetValue(clsid, 1, RegistryValueKind.DWord);
-                    }
-                }
-
-                // 8. Storage Provider Registration
-                string syncEngineSubKey = @"Software\SyncEngines\Providers\GoatDrive\" + acc.SafeFileNamePrefix();
-                using (var k = Registry.CurrentUser.CreateSubKey(syncEngineSubKey))
-                {
-                    if (k != null)
-                    {
-                        k.SetValue("DisplayNameResource", displayName, RegistryValueKind.String);
-                        if (File.Exists(iconPath)) k.SetValue("IconResource", iconPath + ",0", RegistryValueKind.String);
-                        k.SetValue("Version", "1", RegistryValueKind.String);
-                    }
-                }
-                using (var k = Registry.CurrentUser.CreateSubKey(syncEngineSubKey + @"\Personal"))
-                {
-                    if (k != null)
-                    {
-                        k.SetValue("MountPoint", syncRoot, RegistryValueKind.String);
-                        k.SetValue("LibraryType", "personal", RegistryValueKind.String);
-                    }
+                    try { Directory.CreateDirectory(accSyncRoot); } catch {}
                 }
             }
 
