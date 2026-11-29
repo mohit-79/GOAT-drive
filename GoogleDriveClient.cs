@@ -165,6 +165,8 @@ public class GoogleDriveClient
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
 
             var req = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/drive/v3/files");
+            req.Timeout = 15000;
+            req.ReadWriteTimeout = 15000;
             req.Method = "POST";
             req.ContentType = "application/json; charset=UTF-8";
             req.Headers["Authorization"] = "Bearer " + token;
@@ -217,6 +219,8 @@ public class GoogleDriveClient
             byte[] fileData = File.ReadAllBytes(filePath);
 
             var initReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable");
+            initReq.Timeout = 20000;
+            initReq.ReadWriteTimeout = 20000;
             initReq.Method = "POST";
             initReq.Headers["Authorization"] = "Bearer " + token;
             initReq.ContentType = "application/json; charset=UTF-8";
@@ -236,6 +240,8 @@ public class GoogleDriveClient
             if (string.IsNullOrEmpty(uploadUri)) return "";
 
             var putReq = (HttpWebRequest)WebRequest.Create(uploadUri);
+            putReq.Timeout = 60000;
+            putReq.ReadWriteTimeout = 60000;
             putReq.Method = "PUT";
             putReq.ContentLength = fileData.Length;
             using (var s = putReq.GetRequestStream())
@@ -274,6 +280,8 @@ public class GoogleDriveClient
             byte[] fileData = File.ReadAllBytes(filePath);
 
             var initReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/upload/drive/v3/files/" + fileId + "?uploadType=resumable");
+            initReq.Timeout = 20000;
+            initReq.ReadWriteTimeout = 20000;
             initReq.Method = "PATCH";
             initReq.Headers["Authorization"] = "Bearer " + token;
             initReq.ContentType = "application/json; charset=UTF-8";
@@ -288,6 +296,8 @@ public class GoogleDriveClient
             if (string.IsNullOrEmpty(uploadUri)) return false;
 
             var putReq = (HttpWebRequest)WebRequest.Create(uploadUri);
+            putReq.Timeout = 60000;
+            putReq.ReadWriteTimeout = 60000;
             putReq.Method = "PUT";
             putReq.ContentLength = fileData.Length;
             using (var s = putReq.GetRequestStream())
@@ -319,6 +329,8 @@ public class GoogleDriveClient
                 Uri.EscapeDataString(oldParentId));
 
             var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Timeout = 15000;
+            req.ReadWriteTimeout = 15000;
             req.Method = "PATCH";
             req.Headers["Authorization"] = "Bearer " + token;
             req.ContentType = "application/json; charset=UTF-8";
@@ -345,6 +357,8 @@ public class GoogleDriveClient
             string url = "https://www.googleapis.com/drive/v3/files/" + fileId;
 
             var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Timeout = 15000;
+            req.ReadWriteTimeout = 15000;
             req.Method = "PATCH";
             req.Headers["Authorization"] = "Bearer " + token;
             req.ContentType = "application/json; charset=UTF-8";
@@ -708,10 +722,26 @@ public static class SyncStateManager
                 sb.AppendLine("  ]");
                 sb.AppendLine("}");
 
+                try
+                {
+                    if (File.Exists(_stateFile))
+                    {
+                        var attr = File.GetAttributes(_stateFile);
+                        if ((attr & (FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0)
+                        {
+                            File.SetAttributes(_stateFile, FileAttributes.Normal);
+                        }
+                    }
+                }
+                catch {}
+
                 File.WriteAllText(_stateFile, sb.ToString(), Encoding.UTF8);
             }
         }
-        catch {}
+        catch (Exception ex)
+        {
+            Console.WriteLine("[-] SyncStateManager write error: " + ex.Message);
+        }
     }
 
     public static SyncStateSnapshot LoadState()
