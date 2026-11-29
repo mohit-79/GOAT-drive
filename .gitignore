@@ -29,8 +29,12 @@ $RECYCLE.BIN/
 
 # Google Drive Secrets & Tokens (NEVER COMMIT TO VCS)
 credentials.json
-token.json
+token*.json
 client_secrets.json
+accounts.json
+synced_folders*.json
+manifest*.tsv
+*.dll
 .env
 
 # IDEs

@@ -50,8 +50,10 @@ public class GoogleDriveClient
 
     public static string ExtractJsonValue(string json, string key)
     {
-        var match = Regex.Match(json, "\"" + key + "\"\\s*:\\s*\"([^\"]+)\"");
-        return match.Success ? match.Groups[1].Value : "";
+        var match = Regex.Match(json, "\"" + key + "\"\\s*:\\s*\"([^\"]*)\"");
+        if (!match.Success) return "";
+        string val = match.Groups[1].Value;
+        return val.Replace("\\\\", "\\").Replace("\\\"", "\"").Replace("\\/", "/");
     }
 
     public string GetValidToken()
@@ -173,6 +175,7 @@ public class GoogleDriveClient
                     long totalRead = 0;
                     while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
                     {
+                        if (SyncStateManager.IsPaused()) throw new OperationCanceledException("Sync paused by user");
                         ms.Write(buffer, 0, read);
                         totalRead += read;
                         RecordBytesTransferred(read);
@@ -317,6 +320,7 @@ public class GoogleDriveClient
                 long totalSent = 0;
                 while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
                 {
+                    if (SyncStateManager.IsPaused()) throw new OperationCanceledException("Sync paused by user");
                     s.Write(buffer, 0, bytesRead);
                     totalSent += bytesRead;
                     RecordBytesTransferred(bytesRead);
@@ -388,6 +392,7 @@ public class GoogleDriveClient
                 long totalSent = 0;
                 while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
                 {
+                    if (SyncStateManager.IsPaused()) throw new OperationCanceledException("Sync paused by user");
                     s.Write(buffer, 0, bytesRead);
                     totalSent += bytesRead;
                     RecordBytesTransferred(bytesRead);
@@ -761,6 +766,7 @@ public class SyncStateSnapshot
     public string BuildVersion = "v2.5.0-PROD";
     public string BuildTimestamp = "2026-11-29 19:00 IST";
     public bool IsSyncing = false;
+    public bool IsPaused = false;
     public string TransferSpeedText = "0 KB/s";
     public string CurrentOpCode = "SYS-IDLE";
     public string CurrentOperationText = "All files up to date";
@@ -779,7 +785,61 @@ public class SyncStateSnapshot
 public static class SyncStateManager
 {
     private static readonly object _lock = new object();
-    private static string _stateFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "sync_state.json");
+    private static string GetStateFilePath()
+    {
+        return Path.Combine(AccountManager.GetAppBaseDir(), "sync_state.json");
+    }
+
+    public static bool IsPaused()
+    {
+        try
+        {
+            string stateFile = GetStateFilePath();
+            if (File.Exists(stateFile))
+            {
+                string json = File.ReadAllText(stateFile, Encoding.UTF8);
+                return json.IndexOf("\"isPaused\": true", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+        }
+        catch {}
+        return false;
+    }
+
+    public static bool SetPaused(bool paused)
+    {
+        lock (_lock)
+        {
+            try
+            {
+                var snap = LoadState();
+                snap.IsPaused = paused;
+                if (paused)
+                {
+                    snap.IsSyncing = false;
+                    snap.TransferSpeedText = "0 KB/s";
+                    snap.CurrentOperationText = "⏸️ Syncing Paused by User (Bandwidth saved)";
+                    snap.CurrentOpCode = "SYS-PAUSED";
+                }
+                else
+                {
+                    snap.CurrentOperationText = "Resuming sync...";
+                    snap.CurrentOpCode = "SYS-RESUME";
+                }
+
+                WriteSnapshot(snap);
+                return true;
+            }
+            catch {}
+            return false;
+        }
+    }
+
+    public static bool TogglePause()
+    {
+        bool cur = IsPaused();
+        SetPaused(!cur);
+        return !cur;
+    }
 
     public static void UpdateState(
         bool isSyncing, 
@@ -801,6 +861,13 @@ public static class SyncStateManager
             lock (_lock)
             {
                 var snapshot = LoadState();
+
+                // If paused, do not let background routines override paused state with syncing = true
+                if (snapshot.IsPaused && isSyncing)
+                {
+                    return;
+                }
+
                 snapshot.IsSyncing = isSyncing;
                 snapshot.CurrentOperationText = currentOp ?? (isSyncing ? "Syncing..." : "All files up to date");
                 snapshot.CurrentItem = currentItem ?? "";
@@ -824,56 +891,7 @@ public static class SyncStateManager
                     }
                 }
 
-                var sb = new StringBuilder();
-                sb.AppendLine("{");
-                sb.AppendFormat("  \"buildVersion\": \"{0}\",\n", EscapeJson(snapshot.BuildVersion));
-                sb.AppendFormat("  \"buildTimestamp\": \"{0}\",\n", EscapeJson(snapshot.BuildTimestamp));
-                sb.AppendFormat("  \"isSyncing\": {0},\n", snapshot.IsSyncing ? "true" : "false");
-                sb.AppendFormat("  \"transferSpeedText\": \"{0}\",\n", EscapeJson(snapshot.TransferSpeedText));
-                sb.AppendFormat("  \"currentOpCode\": \"{0}\",\n", EscapeJson(snapshot.CurrentOpCode));
-                sb.AppendFormat("  \"currentOperationText\": \"{0}\",\n", EscapeJson(snapshot.CurrentOperationText));
-                sb.AppendFormat("  \"currentItem\": \"{0}\",\n", EscapeJson(snapshot.CurrentItem));
-                sb.AppendFormat("  \"itemBytesTransferred\": {0},\n", snapshot.ItemBytesTransferred);
-                sb.AppendFormat("  \"itemTotalBytes\": {0},\n", snapshot.ItemTotalBytes);
-                sb.AppendFormat("  \"itemProgressPercent\": {0},\n", snapshot.ItemProgressPercent);
-                sb.AppendFormat("  \"progressPercent\": {0},\n", snapshot.ProgressPercent);
-                sb.AppendFormat("  \"processedCount\": {0},\n", snapshot.ProcessedCount);
-                sb.AppendFormat("  \"totalCount\": {0},\n", snapshot.TotalCount);
-                sb.AppendFormat("  \"lastUpdated\": \"{0}\",\n", EscapeJson(snapshot.LastUpdated));
-                
-                sb.AppendLine("  \"recentActivities\": [");
-                for (int i = 0; i < snapshot.RecentActivities.Count; i++)
-                {
-                    sb.AppendFormat("    \"{0}\"", EscapeJson(snapshot.RecentActivities[i]));
-                    if (i < snapshot.RecentActivities.Count - 1) sb.Append(",");
-                    sb.AppendLine();
-                }
-                sb.AppendLine("  ],");
-
-                sb.AppendLine("  \"queuedItems\": [");
-                for (int i = 0; i < snapshot.QueuedItems.Count; i++)
-                {
-                    sb.AppendFormat("    \"{0}\"", EscapeJson(snapshot.QueuedItems[i]));
-                    if (i < snapshot.QueuedItems.Count - 1) sb.Append(",");
-                    sb.AppendLine();
-                }
-                sb.AppendLine("  ]");
-                sb.AppendLine("}");
-
-                try
-                {
-                    if (File.Exists(_stateFile))
-                    {
-                        var attr = File.GetAttributes(_stateFile);
-                        if ((attr & (FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0)
-                        {
-                            File.SetAttributes(_stateFile, FileAttributes.Normal);
-                        }
-                    }
-                }
-                catch {}
-
-                File.WriteAllText(_stateFile, sb.ToString(), Encoding.UTF8);
+                WriteSnapshot(snapshot);
             }
         }
         catch (Exception ex)
@@ -882,15 +900,77 @@ public static class SyncStateManager
         }
     }
 
+    private static void WriteSnapshot(SyncStateSnapshot snapshot)
+    {
+        try
+        {
+            string stateFile = GetStateFilePath();
+            var sb = new StringBuilder();
+            sb.AppendLine("{");
+            sb.AppendFormat("  \"buildVersion\": \"{0}\",\n", EscapeJson(snapshot.BuildVersion));
+            sb.AppendFormat("  \"buildTimestamp\": \"{0}\",\n", EscapeJson(snapshot.BuildTimestamp));
+            sb.AppendFormat("  \"isSyncing\": {0},\n", snapshot.IsSyncing ? "true" : "false");
+            sb.AppendFormat("  \"isPaused\": {0},\n", snapshot.IsPaused ? "true" : "false");
+            sb.AppendFormat("  \"transferSpeedText\": \"{0}\",\n", EscapeJson(snapshot.TransferSpeedText));
+            sb.AppendFormat("  \"currentOpCode\": \"{0}\",\n", EscapeJson(snapshot.CurrentOpCode));
+            sb.AppendFormat("  \"currentOperationText\": \"{0}\",\n", EscapeJson(snapshot.CurrentOperationText));
+            sb.AppendFormat("  \"currentItem\": \"{0}\",\n", EscapeJson(snapshot.CurrentItem));
+            sb.AppendFormat("  \"itemBytesTransferred\": {0},\n", snapshot.ItemBytesTransferred);
+            sb.AppendFormat("  \"itemTotalBytes\": {0},\n", snapshot.ItemTotalBytes);
+            sb.AppendFormat("  \"itemProgressPercent\": {0},\n", snapshot.ItemProgressPercent);
+            sb.AppendFormat("  \"progressPercent\": {0},\n", snapshot.ProgressPercent);
+            sb.AppendFormat("  \"processedCount\": {0},\n", snapshot.ProcessedCount);
+            sb.AppendFormat("  \"totalCount\": {0},\n", snapshot.TotalCount);
+            sb.AppendFormat("  \"lastUpdated\": \"{0}\",\n", EscapeJson(snapshot.LastUpdated));
+            
+            sb.AppendLine("  \"recentActivities\": [");
+            for (int i = 0; i < snapshot.RecentActivities.Count; i++)
+            {
+                sb.AppendFormat("    \"{0}\"", EscapeJson(snapshot.RecentActivities[i]));
+                if (i < snapshot.RecentActivities.Count - 1) sb.Append(",");
+                sb.AppendLine();
+            }
+            sb.AppendLine("  ],");
+
+            sb.AppendLine("  \"queuedItems\": [");
+            for (int i = 0; i < snapshot.QueuedItems.Count; i++)
+            {
+                sb.AppendFormat("    \"{0}\"", EscapeJson(snapshot.QueuedItems[i]));
+                if (i < snapshot.QueuedItems.Count - 1) sb.Append(",");
+                sb.AppendLine();
+            }
+            sb.AppendLine("  ]");
+            sb.AppendLine("}");
+
+            try
+            {
+                if (File.Exists(stateFile))
+                {
+                    var attr = File.GetAttributes(stateFile);
+                    if ((attr & (FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0)
+                    {
+                        File.SetAttributes(stateFile, FileAttributes.Normal);
+                    }
+                }
+            }
+            catch {}
+
+            File.WriteAllText(stateFile, sb.ToString(), Encoding.UTF8);
+        }
+        catch {}
+    }
+
     public static SyncStateSnapshot LoadState()
     {
         var snap = new SyncStateSnapshot();
         try
         {
-            if (File.Exists(_stateFile))
+            string stateFile = GetStateFilePath();
+            if (File.Exists(stateFile))
             {
-                string json = File.ReadAllText(_stateFile, Encoding.UTF8);
+                string json = File.ReadAllText(stateFile, Encoding.UTF8);
                 snap.IsSyncing = json.Contains("\"isSyncing\": true");
+                snap.IsPaused = json.Contains("\"isPaused\": true");
                 string bVer = GoogleDriveClient.ExtractJsonValue(json, "buildVersion");
                 if (!string.IsNullOrEmpty(bVer)) snap.BuildVersion = bVer;
                 string bTime = GoogleDriveClient.ExtractJsonValue(json, "buildTimestamp");
@@ -949,6 +1029,404 @@ public static class SyncStateManager
     private static string EscapeJson(string str)
     {
         if (str == null) return "";
-        return str.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
+        while (str.Contains(@"\\"))
+        {
+            str = str.Replace(@"\\", @"\");
+        }
+        return str.Replace(@"\", @"\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
+    }
+}
+
+// ========================================================================
+// MULTI-ACCOUNT PROFILE & MANAGER
+// ========================================================================
+public class AccountProfile
+{
+    public string Email { get; set; }
+    public string DisplayName { get; set; }
+    public string TokenFile { get; set; }
+    public string SettingsFile { get; set; }
+    public string ManifestFile { get; set; }
+    public string SyncRoot { get; set; }
+    public bool IsActive { get; set; }
+    public string QuotaDisplay { get; set; }
+    public int QuotaPercent { get; set; }
+
+    public AccountProfile()
+    {
+        Email = "";
+        DisplayName = "";
+        TokenFile = "token.json";
+        SettingsFile = "synced_folders.json";
+        ManifestFile = "manifest.tsv";
+        SyncRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Goat Drive");
+        IsActive = false;
+        QuotaDisplay = "";
+        QuotaPercent = 0;
+    }
+
+    public string SafeFileNamePrefix()
+    {
+        if (string.IsNullOrEmpty(Email)) return "default";
+        return Regex.Replace(Email, @"[^a-zA-Z0-9_]", "_").ToLowerInvariant();
+    }
+}
+
+public class AccountManager
+{
+    private static readonly object _lock = new object();
+
+    public static string GetAppBaseDir()
+    {
+        try
+        {
+            string loc = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            if (!string.IsNullOrEmpty(loc))
+            {
+                string dir = Path.GetDirectoryName(loc);
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) return dir;
+            }
+        }
+        catch {}
+        return AppDomain.CurrentDomain.BaseDirectory;
+    }
+
+    private static string GetAccountsFilePath()
+    {
+        return Path.Combine(GetAppBaseDir(), "accounts.json");
+    }
+
+    public static List<AccountProfile> LoadAccounts()
+    {
+        lock (_lock)
+        {
+            var list = new List<AccountProfile>();
+            try
+            {
+                string accountsFile = GetAccountsFilePath();
+                if (File.Exists(accountsFile))
+                {
+                    string json = File.ReadAllText(accountsFile, Encoding.UTF8);
+                    string activeEmail = GoogleDriveClient.ExtractJsonValue(json, "activeEmail");
+
+                    var matches = Regex.Matches(json, @"\{[^{}]*""email""[^{}]*\}");
+                    foreach (Match m in matches)
+                    {
+                        string block = m.Value;
+                        string email = GoogleDriveClient.ExtractJsonValue(block, "email");
+                        if (string.IsNullOrEmpty(email)) continue;
+
+                        var acc = new AccountProfile
+                        {
+                            Email = email,
+                            DisplayName = GoogleDriveClient.ExtractJsonValue(block, "displayName"),
+                            TokenFile = GoogleDriveClient.ExtractJsonValue(block, "tokenFile"),
+                            SettingsFile = GoogleDriveClient.ExtractJsonValue(block, "settingsFile"),
+                            ManifestFile = GoogleDriveClient.ExtractJsonValue(block, "manifestFile"),
+                            SyncRoot = GoogleDriveClient.ExtractJsonValue(block, "syncRoot"),
+                            QuotaDisplay = GoogleDriveClient.ExtractJsonValue(block, "quotaDisplay"),
+                            IsActive = (!string.IsNullOrEmpty(activeEmail) && email.Equals(activeEmail, StringComparison.OrdinalIgnoreCase))
+                        };
+
+                        var mPct = Regex.Match(block, @"""quotaPercent""\s*:\s*(\d+)");
+                        if (mPct.Success) { int p; if (int.TryParse(mPct.Groups[1].Value, out p)) acc.QuotaPercent = p; }
+
+                        if (string.IsNullOrEmpty(acc.DisplayName)) acc.DisplayName = email;
+                        if (string.IsNullOrEmpty(acc.TokenFile)) acc.TokenFile = "token_" + acc.SafeFileNamePrefix() + ".json";
+                        if (string.IsNullOrEmpty(acc.SettingsFile)) acc.SettingsFile = "synced_folders_" + acc.SafeFileNamePrefix() + ".json";
+                        if (string.IsNullOrEmpty(acc.ManifestFile)) acc.ManifestFile = "manifest_" + acc.SafeFileNamePrefix() + ".tsv";
+                        if (string.IsNullOrEmpty(acc.SyncRoot)) acc.SyncRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Goat Drive");
+
+                        list.Add(acc);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[-] AccountManager.LoadAccounts error: " + ex.Message);
+            }
+
+            if (list.Count == 0)
+            {
+                list = AutoSeedPrimaryAccount();
+            }
+
+            if (list.Count > 0 && !list.Exists(a => a.IsActive))
+            {
+                list[0].IsActive = true;
+            }
+
+            return list;
+        }
+    }
+
+    private static List<AccountProfile> AutoSeedPrimaryAccount()
+    {
+        var list = new List<AccountProfile>();
+        string baseDir = GetAppBaseDir();
+        string tokenPath = Path.Combine(baseDir, "token.json");
+
+        string email = "mohitharjani79@gmail.com";
+        string name = "Mohit Harjani";
+
+        if (File.Exists(tokenPath))
+        {
+            try
+            {
+                var client = new GoogleDriveClient(tokenPath);
+                string token = client.GetValidToken();
+                if (!string.IsNullOrEmpty(token))
+                {
+                    var req = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/drive/v3/about?fields=user");
+                    req.Method = "GET";
+                    req.Headers["Authorization"] = "Bearer " + token;
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var reader = new StreamReader(resp.GetResponseStream()))
+                    {
+                        string rJson = reader.ReadToEnd();
+                        string apiEmail = GoogleDriveClient.ExtractJsonValue(rJson, "emailAddress");
+                        string apiName = GoogleDriveClient.ExtractJsonValue(rJson, "displayName");
+                        if (!string.IsNullOrEmpty(apiEmail)) email = apiEmail;
+                        if (!string.IsNullOrEmpty(apiName)) name = apiName;
+                    }
+                }
+            }
+            catch {}
+        }
+
+        var primary = new AccountProfile
+        {
+            Email = email,
+            DisplayName = name,
+            IsActive = true
+        };
+
+        string prefix = primary.SafeFileNamePrefix();
+        primary.TokenFile = "token_" + prefix + ".json";
+        primary.SettingsFile = "synced_folders_" + prefix + ".json";
+        primary.ManifestFile = "manifest_" + prefix + ".tsv";
+        primary.SyncRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Goat Drive");
+
+        string accTokenPath = Path.Combine(baseDir, primary.TokenFile);
+        if (File.Exists(tokenPath) && !File.Exists(accTokenPath))
+        {
+            try { File.Copy(tokenPath, accTokenPath, true); } catch {}
+        }
+
+        string oldSettings = Path.Combine(baseDir, "synced_folders.json");
+        string accSettings = Path.Combine(baseDir, primary.SettingsFile);
+        if (File.Exists(oldSettings) && !File.Exists(accSettings))
+        {
+            try { File.Copy(oldSettings, accSettings, true); } catch {}
+        }
+
+        string oldManifest = Path.Combine(baseDir, "manifest.tsv");
+        string accManifest = Path.Combine(baseDir, primary.ManifestFile);
+        if (File.Exists(oldManifest) && !File.Exists(accManifest))
+        {
+            try { File.Copy(oldManifest, accManifest, true); } catch {}
+        }
+
+        list.Add(primary);
+        SaveAccounts(list);
+        return list;
+    }
+
+    public static void SaveAccounts(List<AccountProfile> list)
+    {
+        lock (_lock)
+        {
+            try
+            {
+                string activeEmail = "";
+                var active = list.Find(a => a.IsActive);
+                if (active != null) activeEmail = active.Email;
+                else if (list.Count > 0) { list[0].IsActive = true; activeEmail = list[0].Email; }
+
+                var sb = new StringBuilder();
+                sb.AppendLine("{");
+                sb.AppendFormat("  \"activeEmail\": \"{0}\",\n", EscapeJson(activeEmail));
+                sb.AppendLine("  \"accounts\": [");
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var a = list[i];
+                    sb.AppendLine("    {");
+                    sb.AppendFormat("      \"email\": \"{0}\",\n", EscapeJson(a.Email));
+                    sb.AppendFormat("      \"displayName\": \"{0}\",\n", EscapeJson(a.DisplayName));
+                    sb.AppendFormat("      \"tokenFile\": \"{0}\",\n", EscapeJson(a.TokenFile));
+                    sb.AppendFormat("      \"settingsFile\": \"{0}\",\n", EscapeJson(a.SettingsFile));
+                    sb.AppendFormat("      \"manifestFile\": \"{0}\",\n", EscapeJson(a.ManifestFile));
+                    sb.AppendFormat("      \"syncRoot\": \"{0}\",\n", EscapeJson(a.SyncRoot));
+                    sb.AppendFormat("      \"quotaDisplay\": \"{0}\",\n", EscapeJson(a.QuotaDisplay));
+                    sb.AppendFormat("      \"quotaPercent\": {0},\n", a.QuotaPercent);
+                    sb.AppendFormat("      \"isActive\": {0}\n", a.IsActive ? "true" : "false");
+                    sb.Append("    }");
+                    if (i < list.Count - 1) sb.Append(",");
+                    sb.AppendLine();
+                }
+                sb.AppendLine("  ]");
+                sb.AppendLine("}");
+
+                File.WriteAllText(GetAccountsFilePath(), sb.ToString(), Encoding.UTF8);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[-] AccountManager.SaveAccounts error: " + ex.Message);
+            }
+        }
+    }
+
+    public static AccountProfile GetActiveAccount()
+    {
+        var accounts = LoadAccounts();
+        var active = accounts.Find(a => a.IsActive);
+        if (active != null) return active;
+        if (accounts.Count > 0) return accounts[0];
+        return new AccountProfile { Email = "mohitharjani79@gmail.com", DisplayName = "Mohit Harjani", IsActive = true };
+    }
+
+    public static bool SwitchActiveAccount(string email)
+    {
+        lock (_lock)
+        {
+            var accounts = LoadAccounts();
+            var target = accounts.Find(a => a.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+            if (target == null) return false;
+
+            var currentActive = accounts.Find(a => a.IsActive);
+            string baseDir = GetAppBaseDir();
+            if (currentActive != null)
+            {
+                string activeToken = Path.Combine(baseDir, "token.json");
+                string accToken = Path.Combine(baseDir, currentActive.TokenFile);
+                if (File.Exists(activeToken)) { try { File.Copy(activeToken, accToken, true); } catch {} }
+
+                string activeSettings = Path.Combine(baseDir, "synced_folders.json");
+                string accSettings = Path.Combine(baseDir, currentActive.SettingsFile);
+                if (File.Exists(activeSettings)) { try { File.Copy(activeSettings, accSettings, true); } catch {} }
+
+                string activeManifest = Path.Combine(baseDir, "manifest.tsv");
+                string accManifest = Path.Combine(baseDir, currentActive.ManifestFile);
+                if (File.Exists(activeManifest)) { try { File.Copy(activeManifest, accManifest, true); } catch {} }
+
+                currentActive.IsActive = false;
+            }
+
+            target.IsActive = true;
+
+            string targetToken = Path.Combine(baseDir, target.TokenFile);
+            string stdToken = Path.Combine(baseDir, "token.json");
+            if (File.Exists(targetToken)) { try { File.Copy(targetToken, stdToken, true); } catch {} }
+
+            string targetSettings = Path.Combine(baseDir, target.SettingsFile);
+            string stdSettings = Path.Combine(baseDir, "synced_folders.json");
+            if (File.Exists(targetSettings)) { try { File.Copy(targetSettings, stdSettings, true); } catch {} }
+            else
+            {
+                string def = "{\n  \"desktop\": false,\n  \"documents\": false,\n  \"pictures\": false,\n  \"customFolders\": []\n}";
+                try { File.WriteAllText(targetSettings, def, Encoding.UTF8); File.WriteAllText(stdSettings, def, Encoding.UTF8); } catch {}
+            }
+
+            string targetManifest = Path.Combine(baseDir, target.ManifestFile);
+            string stdManifest = Path.Combine(baseDir, "manifest.tsv");
+            if (File.Exists(targetManifest)) { try { File.Copy(targetManifest, stdManifest, true); } catch {} }
+            else
+            {
+                try
+                {
+                    File.WriteAllText(targetManifest, "LocalRelPath\tCloudFileId\tMd5Checksum\tFileSize\tLastModifiedUtc\tStatus\n", Encoding.UTF8);
+                    File.WriteAllText(stdManifest, "LocalRelPath\tCloudFileId\tMd5Checksum\tFileSize\tLastModifiedUtc\tStatus\n", Encoding.UTF8);
+                }
+                catch {}
+            }
+
+            SaveAccounts(accounts);
+            return true;
+        }
+    }
+
+    public static bool AddAccount(string email, string displayName, string tokenJsonContent, string customSyncRoot = null)
+    {
+        lock (_lock)
+        {
+            var accounts = LoadAccounts();
+            var existing = accounts.Find(a => a.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+            string baseDir = GetAppBaseDir();
+
+            if (existing != null)
+            {
+                existing.DisplayName = string.IsNullOrEmpty(displayName) ? existing.DisplayName : displayName;
+                File.WriteAllText(Path.Combine(baseDir, existing.TokenFile), tokenJsonContent, Encoding.UTF8);
+                SaveAccounts(accounts);
+                return true;
+            }
+
+            var newProfile = new AccountProfile
+            {
+                Email = email,
+                DisplayName = string.IsNullOrEmpty(displayName) ? email : displayName,
+                IsActive = false
+            };
+            string prefix = newProfile.SafeFileNamePrefix();
+            newProfile.TokenFile = "token_" + prefix + ".json";
+            newProfile.SettingsFile = "synced_folders_" + prefix + ".json";
+            newProfile.ManifestFile = "manifest_" + prefix + ".tsv";
+            newProfile.SyncRoot = !string.IsNullOrEmpty(customSyncRoot) ? customSyncRoot : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Goat Drive");
+
+            File.WriteAllText(Path.Combine(baseDir, newProfile.TokenFile), tokenJsonContent, Encoding.UTF8);
+
+            string defSettings = "{\n  \"desktop\": false,\n  \"documents\": false,\n  \"pictures\": false,\n  \"customFolders\": []\n}";
+            File.WriteAllText(Path.Combine(baseDir, newProfile.SettingsFile), defSettings, Encoding.UTF8);
+            File.WriteAllText(Path.Combine(baseDir, newProfile.ManifestFile), "LocalRelPath\tCloudFileId\tMd5Checksum\tFileSize\tLastModifiedUtc\tStatus\n", Encoding.UTF8);
+
+            accounts.Add(newProfile);
+            SaveAccounts(accounts);
+            return true;
+        }
+    }
+
+    public static bool RemoveAccount(string email)
+    {
+        lock (_lock)
+        {
+            var accounts = LoadAccounts();
+            if (accounts.Count <= 1) return false;
+            var target = accounts.Find(a => a.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+            if (target == null) return false;
+            if (target.IsActive)
+            {
+                var another = accounts.Find(a => !a.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+                if (another != null) SwitchActiveAccount(another.Email);
+            }
+
+            accounts.RemoveAll(a => a.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+            SaveAccounts(accounts);
+            return true;
+        }
+    }
+
+    public static void UpdateAccountQuota(string email, string quotaDisplay, int quotaPercent)
+    {
+        lock (_lock)
+        {
+            var accounts = LoadAccounts();
+            var target = accounts.Find(a => a.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+            if (target != null)
+            {
+                target.QuotaDisplay = quotaDisplay;
+                target.QuotaPercent = quotaPercent;
+                SaveAccounts(accounts);
+            }
+        }
+    }
+
+    private static string EscapeJson(string str)
+    {
+        if (str == null) return "";
+        while (str.Contains(@"\\"))
+        {
+            str = str.Replace(@"\\", @"\");
+        }
+        return str.Replace(@"\", @"\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
     }
 }

@@ -62,6 +62,11 @@ public class GoatTray : Form
     private string _syncRoot;
     private System.Windows.Forms.Timer _pollTimer;
 
+    private ComboBox _cmbAccounts;
+    private ToolStripMenuItem _menuAccounts;
+    private ToolStripMenuItem _menuPauseSync;
+    private bool _suppressAccountSwitchEvent = false;
+
     private Label _lblName;
     private Label _lblEmail;
     private Label _lblQuota;
@@ -73,6 +78,7 @@ public class GoatTray : Form
     private Panel _syncCard;
     private Label _lblSyncDetail;
     private Label _lblSpeed;
+    private Button _btnPauseResume;
     private ProgressBar _pbSyncProgress;
     private TreeView _tvQueueTree;
     private int _tickCount = 0;
@@ -107,8 +113,11 @@ public class GoatTray : Form
         {
             _tickCount++;
             UpdateEngineStatusUi();
-            UpdateSyncStateUi();
-            if (_tickCount % 10 == 0)
+            if (this.Visible)
+            {
+                UpdateSyncStateUi();
+            }
+            if (_tickCount % 900 == 0)
             {
                 EnsureDaemonRunning();
                 LoadAccountInfoAsync();
@@ -158,8 +167,12 @@ public class GoatTray : Form
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add("⚙️ Choose Folders to Sync...", null, (s, e) => ShowFolderSyncDialog());
         _trayMenu.Items.Add("📥 Restore Folders from Cloud...", null, (s, e) => ShowCloudRestoreDialog());
+        _menuAccounts = new ToolStripMenuItem("👤 Switch Google Account");
+        _trayMenu.Items.Add(_menuAccounts);
         _trayMenu.Items.Add("📊 Account & Storage Quota", null, (s, e) => ToggleFlyout());
         _trayMenu.Items.Add("⚡ Restart Sync Engine (GoatDaemon)", null, (s, e) => RestartDaemon());
+        _menuPauseSync = new ToolStripMenuItem("⏸️ Pause Syncing", null, (s, e) => TogglePauseSync());
+        _trayMenu.Items.Add(_menuPauseSync);
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add("🐑 Compare with OneDrive...", null, (s, e) => EasterEggs.ShowOneDriveRoast());
         _trayMenu.Items.Add(new ToolStripSeparator());
@@ -170,6 +183,14 @@ public class GoatTray : Form
         // Easter Egg: Shift + Right Click triggers OneDrive Roast option in menu or pops up directly
         _trayMenu.Opening += (s, e) =>
         {
+            PopulateTrayAccountsMenu();
+            if (_menuPauseSync != null)
+            {
+                bool isP = SyncStateManager.IsPaused();
+                _menuPauseSync.Checked = isP;
+                _menuPauseSync.Text = isP ? "▶️ Resume Syncing" : "⏸️ Pause Syncing";
+            }
+
             bool shiftHeld = (Control.ModifierKeys & Keys.Shift) != 0 || (GetAsyncKeyState(0x10) & 0x8000) != 0;
             if (shiftHeld)
             {
@@ -289,9 +310,10 @@ public class GoatTray : Form
         _lblName = new Label
         {
             Text = "Mohit Harjani",
-            Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+            Font = new Font("Segoe UI", 10f, FontStyle.Bold),
             ForeColor = Color.White,
-            AutoSize = true,
+            AutoEllipsis = true,
+            Size = new Size(185, 22),
             Location = new Point(12, 12)
         };
 
@@ -300,12 +322,27 @@ public class GoatTray : Form
             Text = "mohitharjani79@gmail.com",
             Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
             ForeColor = Color.FromArgb(170, 175, 180),
-            AutoSize = true,
-            Location = new Point(12, 38)
+            AutoEllipsis = true,
+            Size = new Size(185, 20),
+            Location = new Point(12, 36)
         };
+
+        _cmbAccounts = new ComboBox
+        {
+            Location = new Point(202, 19),
+            Size = new Size(176, 26),
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = Color.FromArgb(32, 33, 36),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+        _cmbAccounts.SelectedIndexChanged += OnAccountSwitcherChanged;
 
         accountCard.Controls.Add(_lblName);
         accountCard.Controls.Add(_lblEmail);
+        accountCard.Controls.Add(_cmbAccounts);
         this.Controls.Add(accountCard);
 
         // 3. Storage Quota Card
@@ -396,9 +433,24 @@ public class GoatTray : Form
             Text = "● All files up to date",
             Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
             ForeColor = Color.FromArgb(52, 168, 83),
-            AutoSize = true,
+            AutoEllipsis = true,
+            Size = new Size(270, 18),
             Location = new Point(12, 28)
         };
+
+        _btnPauseResume = new Button
+        {
+            Text = "⏸️ Pause",
+            Location = new Point(290, 25),
+            Size = new Size(88, 22),
+            BackColor = Color.FromArgb(60, 64, 67),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 7.5f, FontStyle.Bold),
+            Cursor = Cursors.Hand
+        };
+        _btnPauseResume.FlatAppearance.BorderSize = 0;
+        _btnPauseResume.Click += (s, e) => TogglePauseSync();
 
         _pbSyncProgress = new ProgressBar
         {
@@ -426,6 +478,7 @@ public class GoatTray : Form
         _syncCard.Controls.Add(lblSyncHeader);
         _syncCard.Controls.Add(_lblSpeed);
         _syncCard.Controls.Add(_lblSyncDetail);
+        _syncCard.Controls.Add(_btnPauseResume);
         _syncCard.Controls.Add(_pbSyncProgress);
         _syncCard.Controls.Add(_tvQueueTree);
         this.Controls.Add(_syncCard);
@@ -612,11 +665,37 @@ public class GoatTray : Form
         SetVisibleCore(false);
     }
 
+    private void TogglePauseSync()
+    {
+        bool newPaused = SyncStateManager.TogglePause();
+        if (_btnPauseResume != null)
+        {
+            _btnPauseResume.Text = newPaused ? "▶️ Resume" : "⏸️ Pause";
+            _btnPauseResume.BackColor = newPaused ? Color.FromArgb(46, 125, 50) : Color.FromArgb(60, 64, 67);
+        }
+        if (_menuPauseSync != null)
+        {
+            _menuPauseSync.Checked = newPaused;
+            _menuPauseSync.Text = newPaused ? "▶️ Resume Syncing" : "⏸️ Pause Syncing";
+        }
+        if (_lblSyncDetail != null)
+        {
+            _lblSyncDetail.Text = newPaused ? "⏸️ Syncing Paused (Bandwidth saved)" : "● Resuming sync...";
+            _lblSyncDetail.ForeColor = newPaused ? Color.FromArgb(251, 188, 4) : Color.FromArgb(26, 115, 232);
+        }
+        if (newPaused && _trayIcon != null)
+        {
+            _trayIcon.ShowBalloonTip(2000, "Goat Drive", "Sync paused. Bandwidth and CPU preserved.", ToolTipIcon.Info);
+        }
+    }
+
     private void UpdateSyncStateUi()
     {
         try
         {
             if (this.IsDisposed) return;
+            if (!this.Visible) return; // Critical optimization: never update TreeNodes while hidden!
+
             var state = SyncStateManager.LoadState();
             MethodInvoker inv = delegate
             {
@@ -627,7 +706,19 @@ public class GoatTray : Form
 
                 _lblSpeed.Text = !string.IsNullOrEmpty(state.TransferSpeedText) ? state.TransferSpeedText : "0 KB/s";
 
-                if (state.IsSyncing)
+                if (state.IsPaused)
+                {
+                    _lblSyncDetail.Text = "⏸️ Syncing Paused (Bandwidth saved)";
+                    _lblSyncDetail.ForeColor = Color.FromArgb(251, 188, 4);
+                    _pbSyncProgress.Visible = false;
+                    _lblSpeed.Text = "0 KB/s";
+                    if (_btnPauseResume != null)
+                    {
+                        _btnPauseResume.Text = "▶️ Resume";
+                        _btnPauseResume.BackColor = Color.FromArgb(46, 125, 50);
+                    }
+                }
+                else if (state.IsSyncing)
                 {
                     string op = !string.IsNullOrEmpty(state.CurrentOperationText) ? state.CurrentOperationText : "Syncing changes...";
                     if (state.TotalCount > 0)
@@ -641,6 +732,11 @@ public class GoatTray : Form
                     _lblSyncDetail.ForeColor = Color.FromArgb(26, 115, 232);
                     _pbSyncProgress.Visible = true;
                     _pbSyncProgress.Value = Math.Max(0, Math.Min(100, state.ProgressPercent));
+                    if (_btnPauseResume != null)
+                    {
+                        _btnPauseResume.Text = "⏸️ Pause";
+                        _btnPauseResume.BackColor = Color.FromArgb(60, 64, 67);
+                    }
                 }
                 else
                 {
@@ -648,6 +744,11 @@ public class GoatTray : Form
                     _lblSyncDetail.ForeColor = Color.FromArgb(52, 168, 83);
                     _pbSyncProgress.Visible = false;
                     _lblSpeed.Text = "0 KB/s";
+                    if (_btnPauseResume != null)
+                    {
+                        _btnPauseResume.Text = "⏸️ Pause";
+                        _btnPauseResume.BackColor = Color.FromArgb(60, 64, 67);
+                    }
                 }
 
                 PopulateQueueTree(state.QueuedItems, state.CurrentItem, state.RecentActivities);
@@ -681,8 +782,10 @@ public class GoatTray : Form
 
             if (queuedItems != null && queuedItems.Count > 0)
             {
+                int renderedCount = 0;
                 foreach (string raw in queuedItems)
                 {
+                    if (++renderedCount > 30) break;
                     // raw: "PATH|OPCODE|PERCENT|STATUS|SIZE"
                     string[] parts = raw.Split('|');
                     if (parts.Length < 4) continue;
@@ -791,6 +894,159 @@ public class GoatTray : Form
         }
     }
 
+    private void PopulateTrayAccountsMenu()
+    {
+        if (_menuAccounts == null) return;
+        _menuAccounts.DropDownItems.Clear();
+
+        var accounts = AccountManager.LoadAccounts();
+        foreach (var acc in accounts)
+        {
+            var item = new ToolStripMenuItem(acc.DisplayName + " (" + acc.Email + ")");
+            item.Checked = acc.IsActive;
+            string targetEmail = acc.Email;
+            item.Click += (s, e) => SwitchToAccount(targetEmail);
+            _menuAccounts.DropDownItems.Add(item);
+        }
+
+        _menuAccounts.DropDownItems.Add(new ToolStripSeparator());
+        _menuAccounts.DropDownItems.Add("➕ Add Another Google Account...", null, (s, e) => ShowAddAccountDialog());
+        _menuAccounts.DropDownItems.Add("⚙️ Manage Accounts...", null, (s, e) => ShowManageAccountsDialog());
+    }
+
+    private void RefreshAccountSwitcherItems()
+    {
+        if (_cmbAccounts == null) return;
+        _suppressAccountSwitchEvent = true;
+        _cmbAccounts.Items.Clear();
+
+        var accounts = AccountManager.LoadAccounts();
+        int activeIdx = 0;
+        for (int i = 0; i < accounts.Count; i++)
+        {
+            var acc = accounts[i];
+            string title = "👤 " + acc.Email;
+            _cmbAccounts.Items.Add(title);
+            if (acc.IsActive) activeIdx = i;
+        }
+
+        _cmbAccounts.Items.Add("➕ Add Account...");
+        _cmbAccounts.Items.Add("⚙️ Manage...");
+
+        if (activeIdx < _cmbAccounts.Items.Count)
+        {
+            _cmbAccounts.SelectedIndex = activeIdx;
+        }
+        _suppressAccountSwitchEvent = false;
+    }
+
+    private void OnAccountSwitcherChanged(object sender, EventArgs e)
+    {
+        if (_suppressAccountSwitchEvent || _cmbAccounts == null) return;
+        int idx = _cmbAccounts.SelectedIndex;
+        var accounts = AccountManager.LoadAccounts();
+
+        if (idx >= 0 && idx < accounts.Count)
+        {
+            var target = accounts[idx];
+            if (!target.IsActive)
+            {
+                SwitchToAccount(target.Email);
+            }
+        }
+        else if (idx == accounts.Count)
+        {
+            RefreshAccountSwitcherItems();
+            ShowAddAccountDialog();
+        }
+        else if (idx == accounts.Count + 1)
+        {
+            RefreshAccountSwitcherItems();
+            ShowManageAccountsDialog();
+        }
+    }
+
+    public void SwitchToAccount(string email)
+    {
+        try
+        {
+            var accounts = AccountManager.LoadAccounts();
+            var target = accounts.Find(a => a.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+            if (target == null) return;
+
+            if (AccountManager.SwitchActiveAccount(email))
+            {
+                var active = AccountManager.GetActiveAccount();
+                _lblName.Text = active.DisplayName;
+                _lblEmail.Text = active.Email;
+                if (!string.IsNullOrEmpty(active.QuotaDisplay)) _lblQuota.Text = active.QuotaDisplay;
+                if (active.QuotaPercent > 0) _quotaBar.Value = Math.Min(100, active.QuotaPercent);
+                if (!string.IsNullOrEmpty(active.SyncRoot)) _syncRoot = active.SyncRoot;
+
+                RefreshAccountSwitcherItems();
+
+                // Restart daemon silently so it rebinds to active token, manifest, and settings
+                RestartDaemonSilently();
+
+                LoadAccountInfoAsync();
+
+                if (_trayIcon != null)
+                {
+                    _trayIcon.ShowBalloonTip(3000, "Goat Drive", "Switched active account to:\n" + active.Email, ToolTipIcon.Info);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Failed to switch account: " + ex.Message, "Goat Drive", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void RestartDaemonSilently()
+    {
+        try
+        {
+            foreach (var p in Process.GetProcessesByName("GoatDaemon"))
+            {
+                try { p.Kill(); } catch {}
+            }
+            Thread.Sleep(500);
+            EnsureDaemonRunning();
+            UpdateEngineStatusUi();
+        }
+        catch {}
+    }
+
+    public void ShowAddAccountDialog()
+    {
+        using (var dlg = new AddAccountDialog())
+        {
+            if (dlg.ShowDialog() == DialogResult.OK && dlg.AccountAdded)
+            {
+                RefreshAccountSwitcherItems();
+                var dr = MessageBox.Show(
+                    "Account " + dlg.AddedEmail + " added successfully!\n\nDo you want to switch to this account now?",
+                    "Goat Drive",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question
+                );
+                if (dr == DialogResult.Yes)
+                {
+                    SwitchToAccount(dlg.AddedEmail);
+                }
+            }
+        }
+    }
+
+    public void ShowManageAccountsDialog()
+    {
+        using (var dlg = new ManageAccountsDialog(this))
+        {
+            dlg.ShowDialog();
+            RefreshAccountSwitcherItems();
+        }
+    }
+
     private void UpdateEngineStatusUi()
     {
         try
@@ -867,7 +1123,9 @@ public class GoatTray : Form
         {
             try
             {
-                string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
+                var activeAcc = AccountManager.GetActiveAccount();
+                string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, activeAcc.TokenFile);
+                if (!File.Exists(tokenPath)) tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
                 if (!File.Exists(tokenPath)) return;
 
                 var client = new GoogleDriveClient(tokenPath);
@@ -905,7 +1163,11 @@ public class GoatTray : Form
 
                             _lblQuota.Text = string.Format("{0:0.00} GB of {1:0.0} GB used ({2:0.0}%)", usedGb, limitGb, pctExact);
                             _quotaBar.Value = Math.Min(100, Math.Max(0, pct));
+
+                            AccountManager.UpdateAccountQuota(activeAcc.Email, _lblQuota.Text, pct);
                         }
+
+                        RefreshAccountSwitcherItems();
                     };
 
                     if (this.IsHandleCreated)
@@ -1199,7 +1461,7 @@ public class GoatJumperGameForm : Form
 }
 
 // ========================================================================
-// FOLDER SYNC & BACKUP CONFIGURATION FORM (ONEDRIVE-STYLE FOLDER CHOOSER)
+// FOLDER SYNC & BACKUP CONFIGURATION FORM (MULTI-ACCOUNT PER-ACCOUNT FOLDER CHOOSER)
 // ========================================================================
 public class FolderSyncForm : Form
 {
@@ -1209,18 +1471,34 @@ public class FolderSyncForm : Form
     private CheckBox _chkAutoStart;
     private ListBox _lstCustomFolders;
     private string _settingsPath;
+    private AccountProfile _currentAccount;
+    private ComboBox _cmbAccountSelector;
+    private Label _lblHeader;
+    private Label _lblSub;
 
-    public FolderSyncForm()
+    public FolderSyncForm() : this(null) {}
+
+    public FolderSyncForm(string targetEmail)
     {
-        _settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "synced_folders.json");
+        var accounts = AccountManager.LoadAccounts();
+        if (!string.IsNullOrEmpty(targetEmail))
+        {
+            _currentAccount = accounts.Find(a => a.Email.Equals(targetEmail, StringComparison.OrdinalIgnoreCase));
+        }
+        if (_currentAccount == null)
+        {
+            _currentAccount = AccountManager.GetActiveAccount();
+        }
+
+        _settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, _currentAccount.SettingsFile);
         InitializeComponent();
         LoadSettings();
     }
 
     private void InitializeComponent()
     {
-        this.Text = "Goat Drive - Choose Folders to Sync & Settings";
-        this.Size = new Size(520, 600);
+        this.Text = "Goat Drive - Choose Folders to Sync & Backup Settings";
+        this.Size = new Size(520, 640);
         this.FormBorderStyle = FormBorderStyle.FixedDialog;
         this.MaximizeBox = false;
         this.MinimizeBox = false;
@@ -1232,36 +1510,91 @@ public class FolderSyncForm : Form
         var pnlHeader = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 75,
+            Height = 72,
             BackColor = Color.FromArgb(24, 25, 27)
         };
 
-        var lblHeader = new Label
+        _lblHeader = new Label
         {
-            Text = "📁 Choose Folders to Sync",
-            Font = new Font("Segoe UI", 12.5f, FontStyle.Bold),
+            Text = "📁 Choose Folders to Sync - " + _currentAccount.DisplayName,
+            Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
             ForeColor = Color.White,
             AutoSize = true,
             Location = new Point(18, 12)
         };
 
-        var lblSub = new Label
+        _lblSub = new Label
         {
-            Text = "Selected folders automatically sync to Goat Drive & Cloud without manual copy-pasting.",
+            Text = "Configuring separate sync & backup folders for: " + _currentAccount.Email,
             Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
             ForeColor = Color.FromArgb(170, 175, 180),
             AutoSize = true,
             Location = new Point(20, 42)
         };
 
-        pnlHeader.Controls.Add(lblHeader);
-        pnlHeader.Controls.Add(lblSub);
+        pnlHeader.Controls.Add(_lblHeader);
+        pnlHeader.Controls.Add(_lblSub);
         this.Controls.Add(pnlHeader);
+
+        // Account Bar
+        var pnlAccountBar = new Panel
+        {
+            Location = new Point(20, 82),
+            Size = new Size(465, 42),
+            BackColor = Color.FromArgb(45, 47, 50)
+        };
+        var lblAccTag = new Label
+        {
+            Text = "👤 Account:",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(200, 205, 210),
+            AutoSize = true,
+            Location = new Point(12, 12)
+        };
+        _cmbAccountSelector = new ComboBox
+        {
+            Location = new Point(95, 8),
+            Size = new Size(355, 26),
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = Color.FromArgb(32, 33, 36),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+
+        var allAccounts = AccountManager.LoadAccounts();
+        int selIdx = 0;
+        for (int i = 0; i < allAccounts.Count; i++)
+        {
+            var acc = allAccounts[i];
+            string label = acc.DisplayName + " (" + acc.Email + ")" + (acc.IsActive ? " [Active]" : "");
+            _cmbAccountSelector.Items.Add(label);
+            if (acc.Email.Equals(_currentAccount.Email, StringComparison.OrdinalIgnoreCase)) selIdx = i;
+        }
+        _cmbAccountSelector.SelectedIndex = selIdx;
+        _cmbAccountSelector.SelectedIndexChanged += (s, e) =>
+        {
+            int idx = _cmbAccountSelector.SelectedIndex;
+            if (idx >= 0 && idx < allAccounts.Count)
+            {
+                SaveCurrentAccountSettingsSilently();
+                _currentAccount = allAccounts[idx];
+                _settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, _currentAccount.SettingsFile);
+                _lblHeader.Text = "📁 Choose Folders to Sync - " + _currentAccount.DisplayName;
+                _lblSub.Text = "Configuring separate sync & backup folders for: " + _currentAccount.Email;
+                LoadSettings();
+            }
+        };
+
+        pnlAccountBar.Controls.Add(lblAccTag);
+        pnlAccountBar.Controls.Add(_cmbAccountSelector);
+        this.Controls.Add(pnlAccountBar);
 
         // 2. Preset Folders Card
         var pnlPresets = new Panel
         {
-            Location = new Point(20, 95),
+            Location = new Point(20, 134),
             Size = new Size(465, 130),
             BackColor = Color.FromArgb(45, 47, 50)
         };
@@ -1313,21 +1646,20 @@ public class FolderSyncForm : Form
         // 3. Custom Folders Card
         var pnlCustom = new Panel
         {
-            Location = new Point(20, 238),
+            Location = new Point(20, 274),
             Size = new Size(465, 185),
             BackColor = Color.FromArgb(45, 47, 50)
         };
 
         var lblCustom = new Label
         {
-            Text = "Custom Folders to Sync:",
+            Text = "Custom Folders to Sync for this Account:",
             Font = new Font("Segoe UI", 9f, FontStyle.Bold),
             ForeColor = Color.FromArgb(220, 225, 230),
             AutoSize = true,
             Location = new Point(15, 10),
             Cursor = Cursors.Hand
         };
-        // Easter Egg 4: Double-clicking custom folders triggers NFS Most Wanted Blacklist!
         lblCustom.DoubleClick += (s, e) => EasterEggs.ShowMostWantedEasterEgg();
         pnlCustom.Controls.Add(lblCustom);
 
@@ -1378,7 +1710,7 @@ public class FolderSyncForm : Form
         // 4. General Settings (Auto-start)
         var pnlGeneral = new Panel
         {
-            Location = new Point(20, 435),
+            Location = new Point(20, 469),
             Size = new Size(465, 52),
             BackColor = Color.FromArgb(45, 47, 50)
         };
@@ -1400,7 +1732,7 @@ public class FolderSyncForm : Form
         var btnSave = new Button
         {
             Text = "💾 Save & Apply",
-            Location = new Point(230, 505),
+            Location = new Point(230, 538),
             Size = new Size(150, 38),
             BackColor = Color.FromArgb(26, 115, 232),
             ForeColor = Color.White,
@@ -1415,7 +1747,7 @@ public class FolderSyncForm : Form
         var btnCancel = new Button
         {
             Text = "Cancel",
-            Location = new Point(390, 505),
+            Location = new Point(390, 538),
             Size = new Size(95, 38),
             BackColor = Color.FromArgb(50, 52, 55),
             ForeColor = Color.White,
@@ -1453,6 +1785,11 @@ public class FolderSyncForm : Form
 
     private void LoadSettings()
     {
+        _chkDesktop.Checked = false;
+        _chkDocuments.Checked = false;
+        _chkPictures.Checked = false;
+        _lstCustomFolders.Items.Clear();
+
         if (!File.Exists(_settingsPath)) return;
 
         try
@@ -1480,7 +1817,7 @@ public class FolderSyncForm : Form
         catch {}
     }
 
-    private void SaveAndApply()
+    private void SaveCurrentAccountSettingsSilently()
     {
         try
         {
@@ -1504,40 +1841,66 @@ public class FolderSyncForm : Form
 
             File.WriteAllText(_settingsPath, sb.ToString(), Encoding.UTF8);
 
+            if (_currentAccount != null && _currentAccount.IsActive)
+            {
+                string stdSettings = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "synced_folders.json");
+                try { File.WriteAllText(stdSettings, sb.ToString(), Encoding.UTF8); } catch {}
+            }
+        }
+        catch {}
+    }
+
+    private void SaveAndApply()
+    {
+        try
+        {
+            SaveCurrentAccountSettingsSilently();
+
             // Apply auto-start preference
             AutoStartHelper.SetEnabled(_chkAutoStart.Checked);
 
             // Cloud Manifest update in background
+            var accCopy = _currentAccount;
+            var chkDesk = _chkDesktop.Checked;
+            var chkDoc = _chkDocuments.Checked;
+            var chkPic = _chkPictures.Checked;
+            var customItems = new List<string>();
+            for (int i = 0; i < _lstCustomFolders.Items.Count; i++) customItems.Add(_lstCustomFolders.Items[i].ToString());
+
             ThreadPool.QueueUserWorkItem((state) =>
             {
                 try
                 {
-                    string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
+                    string tokenFile = accCopy != null ? accCopy.TokenFile : "token.json";
+                    string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, tokenFile);
+                    if (!File.Exists(tokenPath)) tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
+                    if (!File.Exists(tokenPath)) return;
+
                     var client = new GoogleDriveClient(tokenPath);
                     var list = new List<CloudFolderEntry>();
                     string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-                    if (_chkDesktop.Checked)
+                    if (chkDesk)
                     {
                         string id = client.FindFile("Desktop");
                         if (string.IsNullOrEmpty(id)) id = client.CreateFolder("Desktop", "root");
                         list.Add(new CloudFolderEntry { Name = "Desktop", OriginalPath = Path.Combine(userHome, "Desktop"), CloudFolderId = id, Type = "Desktop" });
                     }
-                    if (_chkDocuments.Checked)
+                    if (chkDoc)
                     {
                         string id = client.FindFile("Documents");
                         if (string.IsNullOrEmpty(id)) id = client.CreateFolder("Documents", "root");
                         list.Add(new CloudFolderEntry { Name = "Documents", OriginalPath = Path.Combine(userHome, "Documents"), CloudFolderId = id, Type = "Documents" });
                     }
-                    if (_chkPictures.Checked)
+                    if (chkPic)
                     {
                         string id = client.FindFile("Pictures");
                         if (string.IsNullOrEmpty(id)) id = client.CreateFolder("Pictures", "root");
                         list.Add(new CloudFolderEntry { Name = "Pictures", OriginalPath = Path.Combine(userHome, "Pictures"), CloudFolderId = id, Type = "Pictures" });
                     }
-                    for (int i = 0; i < _lstCustomFolders.Items.Count; i++)
+                    for (int i = 0; i < customItems.Count; i++)
                     {
-                        string orig = _lstCustomFolders.Items[i].ToString();
+                        string orig = customItems[i];
                         string fName = Path.GetFileName(orig.TrimEnd('\\', '/'));
                         if (!string.IsNullOrEmpty(fName))
                         {
@@ -1556,7 +1919,7 @@ public class FolderSyncForm : Form
             });
 
             MessageBox.Show(
-                "Settings updated successfully!\n\n• Synced folders: Saved locally and synced to Cloud Profile\n• Auto-start with Windows: " + (_chkAutoStart.Checked ? "ENABLED" : "DISABLED"),
+                "Settings for " + _currentAccount.Email + " updated successfully!\n\n• Synced folders: Saved to profile and synced to Google Drive\n• Auto-start with Windows: " + (_chkAutoStart.Checked ? "ENABLED" : "DISABLED"),
                 "Goat Drive",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information
@@ -1567,6 +1930,692 @@ public class FolderSyncForm : Form
         catch (Exception ex)
         {
             MessageBox.Show("Failed to save settings: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+}
+
+// ========================================================================
+// ADD GOOGLE ACCOUNT DIALOG (OAUTH2 BROWSER FLOW & MANUAL IMPORT)
+// ========================================================================
+public class AddAccountDialog : Form
+{
+    private Label _lblStatus;
+    private Button _btnBrowserAuth;
+    private TextBox _txtTokenJson;
+    private Button _btnImportManual;
+    private Button _btnCancel;
+    private HttpListener _listener;
+    private bool _isListening = false;
+
+    public bool AccountAdded { get; private set; }
+    public string AddedEmail { get; private set; }
+
+    public AddAccountDialog()
+    {
+        InitializeComponent();
+    }
+
+    private void InitializeComponent()
+    {
+        this.Text = "Goat Drive - Connect Google Account";
+        this.Size = new Size(540, 520);
+        this.FormBorderStyle = FormBorderStyle.FixedDialog;
+        this.MaximizeBox = false;
+        this.MinimizeBox = false;
+        this.StartPosition = FormStartPosition.CenterScreen;
+        this.BackColor = Color.FromArgb(32, 33, 36);
+        this.ForeColor = Color.White;
+
+        var pnlHeader = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 75,
+            BackColor = Color.FromArgb(24, 25, 27)
+        };
+        var lblHeader = new Label
+        {
+            Text = "➕ Connect Another Google Account",
+            Font = new Font("Segoe UI", 12f, FontStyle.Bold),
+            ForeColor = Color.White,
+            AutoSize = true,
+            Location = new Point(18, 14)
+        };
+        var lblSub = new Label
+        {
+            Text = "Link a secondary, college, or work account with independent sync folders.",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            ForeColor = Color.FromArgb(170, 175, 180),
+            AutoSize = true,
+            Location = new Point(20, 42)
+        };
+        pnlHeader.Controls.Add(lblHeader);
+        pnlHeader.Controls.Add(lblSub);
+        this.Controls.Add(pnlHeader);
+
+        // Section 1: Browser Sign-in (1-click)
+        var pnlBrowser = new Panel
+        {
+            Location = new Point(20, 90),
+            Size = new Size(485, 120),
+            BackColor = Color.FromArgb(45, 47, 50)
+        };
+        var lblSec1 = new Label
+        {
+            Text = "Option 1: Quick Browser Sign-In (Recommended)",
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            ForeColor = Color.White,
+            AutoSize = true,
+            Location = new Point(15, 12)
+        };
+        var lblSec1Desc = new Label
+        {
+            Text = "Opens Google sign-in in your default browser. Secure OAuth2 authorization.",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            ForeColor = Color.FromArgb(180, 185, 190),
+            AutoSize = true,
+            Location = new Point(16, 36)
+        };
+        _btnBrowserAuth = new Button
+        {
+            Text = "🌐 Sign In with Google (Browser)",
+            Location = new Point(16, 68),
+            Size = new Size(250, 36),
+            BackColor = Color.FromArgb(26, 115, 232),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            Cursor = Cursors.Hand
+        };
+        _btnBrowserAuth.FlatAppearance.BorderSize = 0;
+        _btnBrowserAuth.Click += (s, e) => StartBrowserOAuth();
+        pnlBrowser.Controls.Add(lblSec1);
+        pnlBrowser.Controls.Add(lblSec1Desc);
+        pnlBrowser.Controls.Add(_btnBrowserAuth);
+        this.Controls.Add(pnlBrowser);
+
+        // Section 2: Manual Token Import
+        var pnlManual = new Panel
+        {
+            Location = new Point(20, 222),
+            Size = new Size(485, 175),
+            BackColor = Color.FromArgb(45, 47, 50)
+        };
+        var lblSec2 = new Label
+        {
+            Text = "Option 2: Import Token JSON / Refresh Token",
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            ForeColor = Color.White,
+            AutoSize = true,
+            Location = new Point(15, 10)
+        };
+        var lblSec2Desc = new Label
+        {
+            Text = "Paste existing Google Drive token JSON or refresh_token string below:",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            ForeColor = Color.FromArgb(180, 185, 190),
+            AutoSize = true,
+            Location = new Point(16, 32)
+        };
+        _txtTokenJson = new TextBox
+        {
+            Location = new Point(16, 56),
+            Size = new Size(453, 72),
+            Multiline = true,
+            ScrollBars = ScrollBars.Vertical,
+            BackColor = Color.FromArgb(32, 33, 36),
+            ForeColor = Color.FromArgb(220, 225, 230),
+            Font = new Font("Consolas", 8.5f, FontStyle.Regular),
+            BorderStyle = BorderStyle.FixedSingle
+        };
+        _btnImportManual = new Button
+        {
+            Text = "📥 Import Token",
+            Location = new Point(16, 134),
+            Size = new Size(140, 30),
+            BackColor = Color.FromArgb(60, 64, 67),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Cursor = Cursors.Hand
+        };
+        _btnImportManual.FlatAppearance.BorderSize = 0;
+        _btnImportManual.Click += (s, e) => ImportManualToken();
+        pnlManual.Controls.Add(lblSec2);
+        pnlManual.Controls.Add(lblSec2Desc);
+        pnlManual.Controls.Add(_txtTokenJson);
+        pnlManual.Controls.Add(_btnImportManual);
+        this.Controls.Add(pnlManual);
+
+        // Status
+        _lblStatus = new Label
+        {
+            Text = "Ready to connect new Google account.",
+            Location = new Point(22, 408),
+            Size = new Size(480, 24),
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            ForeColor = Color.FromArgb(180, 185, 190)
+        };
+        this.Controls.Add(_lblStatus);
+
+        _btnCancel = new Button
+        {
+            Text = "Close",
+            Location = new Point(410, 436),
+            Size = new Size(95, 34),
+            BackColor = Color.FromArgb(50, 52, 55),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+        _btnCancel.FlatAppearance.BorderSize = 0;
+        _btnCancel.Click += (s, e) =>
+        {
+            StopListener();
+            this.Close();
+        };
+        this.Controls.Add(_btnCancel);
+
+        this.FormClosing += (s, e) => StopListener();
+    }
+
+    private void StopListener()
+    {
+        try
+        {
+            if (_listener != null && _isListening)
+            {
+                _isListening = false;
+                _listener.Stop();
+                _listener.Close();
+            }
+        }
+        catch {}
+    }
+
+    private static void LoadOAuthCredentials(out string clientId, out string clientSecret)
+    {
+        clientId = "";
+        clientSecret = "";
+        string baseDir = AccountManager.GetAppBaseDir();
+
+        string tokenPath = Path.Combine(baseDir, "token.json");
+        if (File.Exists(tokenPath))
+        {
+            string json = File.ReadAllText(tokenPath);
+            clientId = GoogleDriveClient.ExtractJsonValue(json, "client_id");
+            clientSecret = GoogleDriveClient.ExtractJsonValue(json, "client_secret");
+            if (!string.IsNullOrEmpty(clientId) && !string.IsNullOrEmpty(clientSecret)) return;
+        }
+
+        string credsPath = Path.Combine(baseDir, "credentials.json");
+        if (File.Exists(credsPath))
+        {
+            string json = File.ReadAllText(credsPath);
+            clientId = GoogleDriveClient.ExtractJsonValue(json, "client_id");
+            clientSecret = GoogleDriveClient.ExtractJsonValue(json, "client_secret");
+            if (!string.IsNullOrEmpty(clientId) && !string.IsNullOrEmpty(clientSecret)) return;
+        }
+
+        try
+        {
+            var files = Directory.GetFiles(baseDir, "token_*.json");
+            foreach (var f in files)
+            {
+                string json = File.ReadAllText(f);
+                clientId = GoogleDriveClient.ExtractJsonValue(json, "client_id");
+                clientSecret = GoogleDriveClient.ExtractJsonValue(json, "client_secret");
+                if (!string.IsNullOrEmpty(clientId) && !string.IsNullOrEmpty(clientSecret)) return;
+            }
+        }
+        catch {}
+    }
+
+    private void StartBrowserOAuth()
+    {
+        if (_isListening) return;
+
+        _btnBrowserAuth.Enabled = false;
+        _lblStatus.Text = "⏳ Listening on http://localhost:8085/ ... Please log in in your browser.";
+        _lblStatus.ForeColor = Color.FromArgb(251, 188, 4);
+
+        ThreadPool.QueueUserWorkItem((state) =>
+        {
+            try
+            {
+                int port = 8085;
+                string redirectUri = "http://localhost:" + port + "/";
+                _listener = new HttpListener();
+                _listener.Prefixes.Add(redirectUri);
+                _listener.Start();
+                _isListening = true;
+
+                string clientId = "";
+                string clientSecret = "";
+                LoadOAuthCredentials(out clientId, out clientSecret);
+
+                string authUrl = string.Format(
+                    "https://accounts.google.com/o/oauth2/v2/auth?client_id={0}&redirect_uri={1}&response_type=code&scope={2}&access_type=offline&prompt=select_account%20consent",
+                    Uri.EscapeDataString(clientId),
+                    Uri.EscapeDataString(redirectUri),
+                    Uri.EscapeDataString("https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email")
+                );
+
+                Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
+
+                var context = _listener.GetContext();
+                var req = context.Request;
+                var resp = context.Response;
+
+                string code = req.QueryString["code"];
+
+                if (!string.IsNullOrEmpty(code))
+                {
+                    ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+                    var tokenReq = (HttpWebRequest)WebRequest.Create("https://oauth2.googleapis.com/token");
+                    tokenReq.Method = "POST";
+                    tokenReq.ContentType = "application/x-www-form-urlencoded";
+
+                    string body = string.Format(
+                        "code={0}&client_id={1}&client_secret={2}&redirect_uri={3}&grant_type=authorization_code",
+                        Uri.EscapeDataString(code),
+                        Uri.EscapeDataString(clientId),
+                        Uri.EscapeDataString(clientSecret),
+                        Uri.EscapeDataString(redirectUri)
+                    );
+                    byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
+                    tokenReq.ContentLength = bodyBytes.Length;
+                    using (var s = tokenReq.GetRequestStream()) s.Write(bodyBytes, 0, bodyBytes.Length);
+
+                    string tokenResponseJson = "";
+                    using (var tResp = (HttpWebResponse)tokenReq.GetResponse())
+                    using (var rdr = new StreamReader(tResp.GetResponseStream()))
+                    {
+                        tokenResponseJson = rdr.ReadToEnd();
+                    }
+
+                    string accessToken = GoogleDriveClient.ExtractJsonValue(tokenResponseJson, "access_token");
+                    string refreshToken = GoogleDriveClient.ExtractJsonValue(tokenResponseJson, "refresh_token");
+
+                    string email = "";
+                    string name = "";
+                    try
+                    {
+                        var aboutReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/drive/v3/about?fields=user");
+                        aboutReq.Method = "GET";
+                        aboutReq.Headers["Authorization"] = "Bearer " + accessToken;
+                        using (var aResp = (HttpWebResponse)aboutReq.GetResponse())
+                        using (var aRdr = new StreamReader(aResp.GetResponseStream()))
+                        {
+                            string aJson = aRdr.ReadToEnd();
+                            email = GoogleDriveClient.ExtractJsonValue(aJson, "emailAddress");
+                            name = GoogleDriveClient.ExtractJsonValue(aJson, "displayName");
+                        }
+                    }
+                    catch {}
+
+                    if (string.IsNullOrEmpty(email)) email = "google_user_" + (DateTime.UtcNow.Ticks % 100000) + "@gmail.com";
+
+                    string html = "<html><head><meta charset='utf-8'><title>Goat Drive - Account Connected</title></head>" +
+                                  "<body style='font-family:Segoe UI,sans-serif;background:#202124;color:#fff;text-align:center;padding:60px;'>" +
+                                  "<h1 style='color:#81c995;'>🐐 Goat Drive</h1>" +
+                                  "<h2>Google Account Connected Successfully!</h2>" +
+                                  "<p style='font-size:16px;color:#bdc1c6;'>Signed in as: <b>" + WebUtility.HtmlEncode(email) + "</b></p>" +
+                                  "<p style='color:#9aa0a6;'>You can close this tab and return to Goat Drive.</p>" +
+                                  "</body></html>";
+                    byte[] htmlBytes = Encoding.UTF8.GetBytes(html);
+                    resp.ContentType = "text/html; charset=utf-8";
+                    resp.ContentLength64 = htmlBytes.Length;
+                    resp.OutputStream.Write(htmlBytes, 0, htmlBytes.Length);
+                    resp.OutputStream.Close();
+
+                    var sbTok = new StringBuilder();
+                    sbTok.AppendLine("{");
+                    sbTok.AppendFormat("  \"token\": \"{0}\",\n", accessToken);
+                    sbTok.AppendFormat("  \"refresh_token\": \"{0}\",\n", refreshToken);
+                    sbTok.AppendFormat("  \"token_uri\": \"https://oauth2.googleapis.com/token\",\n");
+                    sbTok.AppendFormat("  \"client_id\": \"{0}\",\n", clientId);
+                    sbTok.AppendFormat("  \"client_secret\": \"{0}\",\n", clientSecret);
+                    sbTok.AppendFormat("  \"scopes\": [\"https://www.googleapis.com/auth/drive\"],\n");
+                    sbTok.AppendFormat("  \"universe_domain\": \"googleapis.com\",\n");
+                    sbTok.AppendFormat("  \"account\": \"{0}\"\n", email);
+                    sbTok.AppendLine("}");
+
+                    AccountManager.AddAccount(email, name, sbTok.ToString());
+
+                    this.BeginInvoke((MethodInvoker)delegate
+                    {
+                        AccountAdded = true;
+                        AddedEmail = email;
+                        _lblStatus.Text = "✅ Connected to: " + email;
+                        _lblStatus.ForeColor = Color.FromArgb(129, 201, 149);
+                        this.DialogResult = DialogResult.OK;
+                        this.Close();
+                    });
+                }
+                else
+                {
+                    string failHtml = "<html><body style='font-family:Segoe UI,sans-serif;background:#202124;color:#f28b82;text-align:center;padding:60px;'><h2>Authorization cancelled or failed.</h2></body></html>";
+                    byte[] failBytes = Encoding.UTF8.GetBytes(failHtml);
+                    resp.OutputStream.Write(failBytes, 0, failBytes.Length);
+                    resp.OutputStream.Close();
+
+                    this.BeginInvoke((MethodInvoker)delegate
+                    {
+                        _lblStatus.Text = "❌ Authorization failed or cancelled.";
+                        _btnBrowserAuth.Enabled = true;
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                this.BeginInvoke((MethodInvoker)delegate
+                {
+                    _lblStatus.Text = "❌ Error: " + ex.Message;
+                    _btnBrowserAuth.Enabled = true;
+                });
+            }
+            finally
+            {
+                StopListener();
+            }
+        });
+    }
+
+    private void ImportManualToken()
+    {
+        string text = _txtTokenJson.Text.Trim();
+        if (string.IsNullOrEmpty(text))
+        {
+            MessageBox.Show("Please paste a valid Google Drive token JSON or refresh_token.", "Goat Drive", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        try
+        {
+            string email = GoogleDriveClient.ExtractJsonValue(text, "account");
+            string refreshToken = GoogleDriveClient.ExtractJsonValue(text, "refresh_token");
+            if (string.IsNullOrEmpty(refreshToken) && text.StartsWith("1//"))
+            {
+                refreshToken = text;
+            }
+
+            if (string.IsNullOrEmpty(refreshToken))
+            {
+                MessageBox.Show("Could not find a valid refresh_token in the input.", "Goat Drive", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            string tokenJsonToSave = text;
+            if (!text.Contains("{"))
+            {
+                string clientId = "";
+                string clientSecret = "";
+                LoadOAuthCredentials(out clientId, out clientSecret);
+                tokenJsonToSave = string.Format(
+                    "{{\n  \"token\": \"\",\n  \"refresh_token\": \"{0}\",\n  \"token_uri\": \"https://oauth2.googleapis.com/token\",\n  \"client_id\": \"{1}\",\n  \"client_secret\": \"{2}\",\n  \"scopes\": [\"https://www.googleapis.com/auth/drive\"],\n  \"universe_domain\": \"googleapis.com\",\n  \"account\": \"{3}\"\n}}",
+                    refreshToken, clientId, clientSecret, email
+                );
+            }
+
+            if (string.IsNullOrEmpty(email))
+            {
+                email = "imported_user_" + (DateTime.UtcNow.Ticks % 100000) + "@gmail.com";
+            }
+
+            AccountManager.AddAccount(email, email, tokenJsonToSave);
+            AccountAdded = true;
+            AddedEmail = email;
+
+            MessageBox.Show("Account successfully imported:\n" + email, "Goat Drive", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            this.DialogResult = DialogResult.OK;
+            this.Close();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Import failed: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+}
+
+// ========================================================================
+// MANAGE GOOGLE ACCOUNTS DIALOG
+// ========================================================================
+public class ManageAccountsDialog : Form
+{
+    private ListBox _lstAccounts;
+    private Button _btnSwitch;
+    private Button _btnConfigureFolders;
+    private Button _btnAddAccount;
+    private Button _btnRemove;
+    private Button _btnClose;
+    private GoatTray _parentTray;
+
+    public ManageAccountsDialog(GoatTray parent)
+    {
+        _parentTray = parent;
+        InitializeComponent();
+        LoadAccountsList();
+    }
+
+    private void InitializeComponent()
+    {
+        this.Text = "Goat Drive - Manage Google Accounts";
+        this.Size = new Size(540, 480);
+        this.FormBorderStyle = FormBorderStyle.FixedDialog;
+        this.MaximizeBox = false;
+        this.MinimizeBox = false;
+        this.StartPosition = FormStartPosition.CenterScreen;
+        this.BackColor = Color.FromArgb(32, 33, 36);
+        this.ForeColor = Color.White;
+
+        var pnlHeader = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 70,
+            BackColor = Color.FromArgb(24, 25, 27)
+        };
+        var lblHeader = new Label
+        {
+            Text = "👤 Google Accounts & Sync Profiles",
+            Font = new Font("Segoe UI", 12f, FontStyle.Bold),
+            ForeColor = Color.White,
+            AutoSize = true,
+            Location = new Point(18, 14)
+        };
+        var lblSub = new Label
+        {
+            Text = "Each account keeps its own isolated sync folder configuration and cloud manifest.",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            ForeColor = Color.FromArgb(170, 175, 180),
+            AutoSize = true,
+            Location = new Point(20, 40)
+        };
+        pnlHeader.Controls.Add(lblHeader);
+        pnlHeader.Controls.Add(lblSub);
+        this.Controls.Add(pnlHeader);
+
+        _lstAccounts = new ListBox
+        {
+            Location = new Point(20, 85),
+            Size = new Size(485, 220),
+            BackColor = Color.FromArgb(45, 47, 50),
+            ForeColor = Color.White,
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Regular),
+            BorderStyle = BorderStyle.FixedSingle
+        };
+        _lstAccounts.SelectedIndexChanged += (s, e) => UpdateButtonStates();
+        this.Controls.Add(_lstAccounts);
+
+        // Buttons
+        _btnSwitch = new Button
+        {
+            Text = "⚡ Switch to Selected Account",
+            Location = new Point(20, 320),
+            Size = new Size(235, 36),
+            BackColor = Color.FromArgb(26, 115, 232),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            Cursor = Cursors.Hand
+        };
+        _btnSwitch.FlatAppearance.BorderSize = 0;
+        _btnSwitch.Click += (s, e) => SwitchSelectedAccount();
+        this.Controls.Add(_btnSwitch);
+
+        _btnConfigureFolders = new Button
+        {
+            Text = "📁 Configure Sync Folders...",
+            Location = new Point(270, 320),
+            Size = new Size(235, 36),
+            BackColor = Color.FromArgb(46, 125, 50),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            Cursor = Cursors.Hand
+        };
+        _btnConfigureFolders.FlatAppearance.BorderSize = 0;
+        _btnConfigureFolders.Click += (s, e) => ConfigureSelectedFolders();
+        this.Controls.Add(_btnConfigureFolders);
+
+        _btnAddAccount = new Button
+        {
+            Text = "➕ Connect New Account...",
+            Location = new Point(20, 370),
+            Size = new Size(235, 34),
+            BackColor = Color.FromArgb(60, 64, 67),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+        _btnAddAccount.FlatAppearance.BorderSize = 0;
+        _btnAddAccount.Click += (s, e) =>
+        {
+            using (var dlg = new AddAccountDialog())
+            {
+                if (dlg.ShowDialog() == DialogResult.OK)
+                {
+                    LoadAccountsList();
+                }
+            }
+        };
+        this.Controls.Add(_btnAddAccount);
+
+        _btnRemove = new Button
+        {
+            Text = "🗑️ Remove Account",
+            Location = new Point(270, 370),
+            Size = new Size(130, 34),
+            BackColor = Color.FromArgb(180, 40, 40),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+        _btnRemove.FlatAppearance.BorderSize = 0;
+        _btnRemove.Click += (s, e) => RemoveSelectedAccount();
+        this.Controls.Add(_btnRemove);
+
+        _btnClose = new Button
+        {
+            Text = "Close",
+            Location = new Point(410, 370),
+            Size = new Size(95, 34),
+            BackColor = Color.FromArgb(50, 52, 55),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+        _btnClose.FlatAppearance.BorderSize = 0;
+        _btnClose.Click += (s, e) => this.Close();
+        this.Controls.Add(_btnClose);
+    }
+
+    private void LoadAccountsList()
+    {
+        _lstAccounts.Items.Clear();
+        var accounts = AccountManager.LoadAccounts();
+        int activeIdx = 0;
+        for (int i = 0; i < accounts.Count; i++)
+        {
+            var a = accounts[i];
+            string line = (a.IsActive ? "● [ACTIVE]  " : "○           ") + a.DisplayName + "  <" + a.Email + ">";
+            if (!string.IsNullOrEmpty(a.QuotaDisplay)) line += "  [" + a.QuotaDisplay + "]";
+            _lstAccounts.Items.Add(line);
+            if (a.IsActive) activeIdx = i;
+        }
+
+        if (_lstAccounts.Items.Count > 0)
+        {
+            _lstAccounts.SelectedIndex = activeIdx;
+        }
+        UpdateButtonStates();
+    }
+
+    private void UpdateButtonStates()
+    {
+        int idx = _lstAccounts.SelectedIndex;
+        var accounts = AccountManager.LoadAccounts();
+        bool hasSelection = (idx >= 0 && idx < accounts.Count);
+        _btnSwitch.Enabled = hasSelection;
+        _btnConfigureFolders.Enabled = hasSelection;
+        _btnRemove.Enabled = hasSelection && (accounts.Count > 1);
+    }
+
+    private void SwitchSelectedAccount()
+    {
+        int idx = _lstAccounts.SelectedIndex;
+        var accounts = AccountManager.LoadAccounts();
+        if (idx >= 0 && idx < accounts.Count)
+        {
+            var target = accounts[idx];
+            if (_parentTray != null)
+            {
+                _parentTray.SwitchToAccount(target.Email);
+            }
+            LoadAccountsList();
+        }
+    }
+
+    private void ConfigureSelectedFolders()
+    {
+        int idx = _lstAccounts.SelectedIndex;
+        var accounts = AccountManager.LoadAccounts();
+        if (idx >= 0 && idx < accounts.Count)
+        {
+            var target = accounts[idx];
+            using (var dlg = new FolderSyncForm(target.Email))
+            {
+                dlg.ShowDialog();
+            }
+        }
+    }
+
+    private void RemoveSelectedAccount()
+    {
+        int idx = _lstAccounts.SelectedIndex;
+        var accounts = AccountManager.LoadAccounts();
+        if (idx >= 0 && idx < accounts.Count)
+        {
+            var target = accounts[idx];
+            var dr = MessageBox.Show(
+                "Are you sure you want to disconnect account:\n" + target.Email + "?\n\nLocal and cloud files will remain intact.",
+                "Confirm Account Removal",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question
+            );
+            if (dr == DialogResult.Yes)
+            {
+                AccountManager.RemoveAccount(target.Email);
+                if (_parentTray != null)
+                {
+                    var active = AccountManager.GetActiveAccount();
+                    _parentTray.SwitchToAccount(active.Email);
+                }
+                LoadAccountsList();
+            }
         }
     }
 }
@@ -1590,9 +2639,12 @@ public class CloudRestoreForm : Form
 
     public CloudRestoreForm()
     {
-        string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
+        var active = AccountManager.GetActiveAccount();
+        string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, active.TokenFile);
+        if (!File.Exists(tokenPath)) tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
         _client = new GoogleDriveClient(tokenPath);
         InitializeComponent();
+        this.Text = "Goat Drive - Restore Backed-Up Folders from Cloud (" + active.Email + ")";
         this.Shown += (s, e) => LoadCloudProfilesAsync();
     }
 

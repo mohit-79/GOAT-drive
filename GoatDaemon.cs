@@ -322,6 +322,10 @@ public class GoatDaemon
         Console.WriteLine("Sync Root: " + _syncRoot);
         Console.WriteLine("============================================================");
 
+        var activeAcc = AccountManager.GetActiveAccount();
+        Console.WriteLine("Active Account: " + activeAcc.DisplayName + " (" + activeAcc.Email + ")");
+        if (!string.IsNullOrEmpty(activeAcc.SyncRoot)) _syncRoot = activeAcc.SyncRoot;
+
         string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "token.json");
         _gdriveClient = new GoogleDriveClient(tokenPath);
         _gdriveClient.GetValidToken();
@@ -461,6 +465,9 @@ public class GoatDaemon
             Console.WriteLine("[+] Loaded " + dirCount + " directories and " + fileCount + " placeholders (" + _fileIdMap.Count + " tracked files)!");
         }
 
+        // Initialize event-driven FileSystemWatchers on sync root and external folders
+        InitFileSystemWatchers();
+
         // 4. Start Background Upload & Folder Sync Scanner
         var uploadThread = new Thread(UploadScannerLoop)
         {
@@ -528,12 +535,109 @@ public class GoatDaemon
         catch {}
     }
 
+    private static readonly AutoResetEvent _syncTrigger = new AutoResetEvent(true);
+    private static List<FileSystemWatcher> _watchers = new List<FileSystemWatcher>();
+    private static DateTime _lastManifestSync = DateTime.MinValue;
+    private static System.Threading.Timer _debounceTimer;
+
+    private static void InitFileSystemWatchers()
+    {
+        try
+        {
+            foreach (var w in _watchers)
+            {
+                try { w.EnableRaisingEvents = false; w.Dispose(); } catch {}
+            }
+            _watchers.Clear();
+
+            var foldersToWatch = new List<string>();
+            if (Directory.Exists(_syncRoot)) foldersToWatch.Add(_syncRoot);
+
+            string settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "synced_folders.json");
+            var settings = SyncedFolderSettings.Load(settingsPath);
+            if (settings.SyncDesktop)
+            {
+                string p = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                if (Directory.Exists(p) && !foldersToWatch.Contains(p)) foldersToWatch.Add(p);
+            }
+            if (settings.SyncDocuments)
+            {
+                string p = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                if (Directory.Exists(p) && !foldersToWatch.Contains(p)) foldersToWatch.Add(p);
+            }
+            if (settings.SyncPictures)
+            {
+                string p = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                if (Directory.Exists(p) && !foldersToWatch.Contains(p)) foldersToWatch.Add(p);
+            }
+            foreach (string c in settings.CustomFolders)
+            {
+                if (Directory.Exists(c) && !foldersToWatch.Contains(c)) foldersToWatch.Add(c);
+            }
+
+            foreach (string folder in foldersToWatch)
+            {
+                try
+                {
+                    var watcher = new FileSystemWatcher(folder);
+                    watcher.IncludeSubdirectories = true;
+                    watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite;
+
+                    FileSystemEventHandler onFs = (s, e) => ScheduleDebouncedSync();
+                    RenamedEventHandler onRen = (s, e) => ScheduleDebouncedSync();
+
+                    watcher.Created += onFs;
+                    watcher.Changed += onFs;
+                    watcher.Deleted += onFs;
+                    watcher.Renamed += onRen;
+
+                    watcher.EnableRaisingEvents = true;
+                    _watchers.Add(watcher);
+                }
+                catch {}
+            }
+            Console.WriteLine("[+] Event-driven FileSystemWatchers active on " + _watchers.Count + " folders (0% idle CPU)!");
+        }
+        catch (Exception ex)
+        {
+            Log("[-] InitFileSystemWatchers error: " + ex.Message);
+        }
+    }
+
+    private static void ScheduleDebouncedSync()
+    {
+        if (SyncStateManager.IsPaused()) return;
+        lock (_watchers)
+        {
+            if (_debounceTimer == null)
+            {
+                _debounceTimer = new System.Threading.Timer((state) =>
+                {
+                    _syncTrigger.Set();
+                }, null, 3000, Timeout.Infinite);
+            }
+            else
+            {
+                _debounceTimer.Change(3000, Timeout.Infinite);
+            }
+        }
+    }
+
     private static void UploadScannerLoop()
     {
         while (true)
         {
             try
             {
+                // Wait for file system event OR 10-minute fallback (600,000 ms)
+                _syncTrigger.WaitOne(600000);
+
+                if (SyncStateManager.IsPaused())
+                {
+                    Thread.Sleep(2000);
+                    continue;
+                }
+
                 var tasks = new List<SyncTask>();
 
                 // 1. Collect from primary Goat Drive sync root
@@ -551,6 +655,12 @@ public class GoatDaemon
                     int total = tasks.Count;
                     for (int i = 0; i < total; i++)
                     {
+                        if (SyncStateManager.IsPaused())
+                        {
+                            Log("[UploadScanner] Sync paused by user. Halting remaining tasks.");
+                            break;
+                        }
+
                         var task = tasks[i];
                         int processed = i + 1;
                         int pct = (int)(((double)i / total) * 100);
@@ -560,13 +670,18 @@ public class GoatDaemon
                 }
 
                 // Idle state
-                SyncStateManager.UpdateState(false, "All files up to date", "", 100, 0, 0, null, "SYS-IDLE", "0 KB/s", 0, 0, 0, new List<string>());
+                if (!SyncStateManager.IsPaused())
+                {
+                    SyncStateManager.UpdateState(false, "All files up to date", "", 100, 0, 0, null, "SYS-IDLE", "0 KB/s", 0, 0, 0, new List<string>());
+                }
+
+                // Periodic memory compaction
+                try { GC.Collect(2, GCCollectionMode.Optimized); } catch {}
             }
             catch (Exception ex)
             {
                 Log("[-] UploadScannerLoop error: " + ex.Message);
             }
-            Thread.Sleep(3000);
         }
     }
 
@@ -613,6 +728,9 @@ public class GoatDaemon
     {
         try
         {
+            if ((DateTime.UtcNow - _lastManifestSync).TotalMinutes < 10) return;
+            _lastManifestSync = DateTime.UtcNow;
+
             var list = new List<CloudFolderEntry>();
             string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
@@ -721,7 +839,12 @@ public class GoatDaemon
             norm.Contains("/dist/") ||
             norm.Contains("/build/") ||
             norm.Contains("/vendor/") ||
-            norm.Contains("/venv/"))
+            norm.Contains("/venv/") ||
+            norm.Contains("/build-tools/") ||
+            norm.Contains("/platforms/") ||
+            norm.Contains("/renderscript/") ||
+            norm.Contains("/.cache/") ||
+            norm.Contains("/out/"))
         {
             return true;
         }
@@ -740,7 +863,12 @@ public class GoatDaemon
             lower == "dist" || 
             lower == "build" || 
             lower == "vendor" ||
-            lower == "venv")
+            lower == "venv" ||
+            lower == "build-tools" ||
+            lower == "platforms" ||
+            lower == "renderscript" ||
+            lower == ".cache" ||
+            lower == "out")
         {
             return true;
         }
@@ -974,8 +1102,13 @@ public class GoatDaemon
 
                 case SyncActionType.UpdateFile:
                 {
+                    DateTime lastProgUpdate = DateTime.MinValue;
                     GoogleDriveClient.TransferProgressCallback progCb = (sent, fileTotal, itemPct, speed) =>
                     {
+                        var now = DateTime.UtcNow;
+                        if (itemPct < 100 && (now - lastProgUpdate).TotalMilliseconds < 500) return;
+                        lastProgUpdate = now;
+
                         SyncStateManager.UpdateState(
                             true,
                             string.Format("[PTC-EDIT] {0} ({1}% • {2})", task.Name, itemPct, speed),
@@ -989,7 +1122,7 @@ public class GoatDaemon
                             sent,
                             fileTotal,
                             itemPct,
-                            BuildQueuedItemsList(allTasks, taskIndex, itemPct)
+                            null
                         );
                     };
 
@@ -1008,8 +1141,13 @@ public class GoatDaemon
                     string currParentId = _folderIdMap.ContainsKey(task.ParentMapKey) ? _folderIdMap[task.ParentMapKey] : task.FallbackParentId;
                     Log("[UPLOAD] " + task.MapKey + " (" + task.FileLength + " bytes) -> Parent: " + currParentId);
 
+                    DateTime lastProgUpdate = DateTime.MinValue;
                     GoogleDriveClient.TransferProgressCallback progCb = (sent, fileTotal, itemPct, speed) =>
                     {
+                        var now = DateTime.UtcNow;
+                        if (itemPct < 100 && (now - lastProgUpdate).TotalMilliseconds < 500) return;
+                        lastProgUpdate = now;
+
                         SyncStateManager.UpdateState(
                             true,
                             string.Format("[PTC-UP] {0} ({1}% • {2})", task.Name, itemPct, speed),
@@ -1023,7 +1161,7 @@ public class GoatDaemon
                             sent,
                             fileTotal,
                             itemPct,
-                            BuildQueuedItemsList(allTasks, taskIndex, itemPct)
+                            null
                         );
                     };
 
