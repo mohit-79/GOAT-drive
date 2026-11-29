@@ -1296,52 +1296,8 @@ public class AccountManager
             var target = accounts.Find(a => a.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
             if (target == null) return false;
 
-            var currentActive = accounts.Find(a => a.IsActive);
-            string baseDir = GetAppBaseDir();
-            if (currentActive != null)
-            {
-                string activeToken = Path.Combine(baseDir, "token.json");
-                string accToken = Path.Combine(baseDir, currentActive.TokenFile);
-                if (File.Exists(activeToken)) { try { File.Copy(activeToken, accToken, true); } catch {} }
-
-                string activeSettings = Path.Combine(baseDir, "synced_folders.json");
-                string accSettings = Path.Combine(baseDir, currentActive.SettingsFile);
-                if (File.Exists(activeSettings)) { try { File.Copy(activeSettings, accSettings, true); } catch {} }
-
-                string activeManifest = Path.Combine(baseDir, "manifest.tsv");
-                string accManifest = Path.Combine(baseDir, currentActive.ManifestFile);
-                if (File.Exists(activeManifest)) { try { File.Copy(activeManifest, accManifest, true); } catch {} }
-
-                currentActive.IsActive = false;
-            }
-
+            foreach (var a in accounts) a.IsActive = false;
             target.IsActive = true;
-
-            string targetToken = Path.Combine(baseDir, target.TokenFile);
-            string stdToken = Path.Combine(baseDir, "token.json");
-            if (File.Exists(targetToken)) { try { File.Copy(targetToken, stdToken, true); } catch {} }
-
-            string targetSettings = Path.Combine(baseDir, target.SettingsFile);
-            string stdSettings = Path.Combine(baseDir, "synced_folders.json");
-            if (File.Exists(targetSettings)) { try { File.Copy(targetSettings, stdSettings, true); } catch {} }
-            else
-            {
-                string def = "{\n  \"desktop\": false,\n  \"documents\": false,\n  \"pictures\": false,\n  \"customFolders\": []\n}";
-                try { File.WriteAllText(targetSettings, def, Encoding.UTF8); File.WriteAllText(stdSettings, def, Encoding.UTF8); } catch {}
-            }
-
-            string targetManifest = Path.Combine(baseDir, target.ManifestFile);
-            string stdManifest = Path.Combine(baseDir, "manifest.tsv");
-            if (File.Exists(targetManifest)) { try { File.Copy(targetManifest, stdManifest, true); } catch {} }
-            else
-            {
-                try
-                {
-                    File.WriteAllText(targetManifest, "LocalRelPath\tCloudFileId\tMd5Checksum\tFileSize\tLastModifiedUtc\tStatus\n", Encoding.UTF8);
-                    File.WriteAllText(stdManifest, "LocalRelPath\tCloudFileId\tMd5Checksum\tFileSize\tLastModifiedUtc\tStatus\n", Encoding.UTF8);
-                }
-                catch {}
-            }
 
             SaveAccounts(accounts);
             return true;

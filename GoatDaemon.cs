@@ -331,6 +331,7 @@ public class GoatDaemon
     {
         try
         {
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
             string token = client.GetValidToken();
             if (string.IsNullOrEmpty(token)) return;
 
