@@ -554,13 +554,13 @@ public class GoatDaemon
                         var task = tasks[i];
                         int processed = i + 1;
                         int pct = (int)(((double)i / total) * 100);
-                        ExecuteSyncTask(task, processed, total, pct);
+                        ExecuteSyncTask(task, processed, total, pct, tasks, i);
                     }
                     Log("[UploadScanner] Completed " + total + " tasks.");
                 }
 
                 // Idle state
-                SyncStateManager.UpdateState(false, "All files up to date", "", 100, 0, 0);
+                SyncStateManager.UpdateState(false, "All files up to date", "", 100, 0, 0, null, "SYS-IDLE", "0 KB/s", 0, 0, 0, new List<string>());
             }
             catch (Exception ex)
             {
@@ -913,16 +913,17 @@ public class GoatDaemon
         }
     }
 
-    private static void ExecuteSyncTask(SyncTask task, int processed, int total, int currentPct)
+    private static void ExecuteSyncTask(SyncTask task, int processed, int total, int currentPct, List<SyncTask> allTasks, int taskIndex)
     {
         try
         {
+            string opCode = GetOpCode(task.Type);
             switch (task.Type)
             {
                 case SyncActionType.CreateFolder:
                 {
                     string currParentId = _folderIdMap.ContainsKey(task.ParentMapKey) ? _folderIdMap[task.ParentMapKey] : task.FallbackParentId;
-                    SyncStateManager.UpdateState(true, "Syncing folder: " + task.Name, task.MapKey, currentPct, processed, total);
+                    SyncStateManager.UpdateState(true, "[CTC-DIR] Creating folder: " + task.Name, task.MapKey, currentPct, processed, total, null, "CTC-DIR", "0 KB/s", 0, 0, 0, BuildQueuedItemsList(allTasks, taskIndex, 0));
 
                     string newFolderId = _gdriveClient.CreateFolder(task.Name, currParentId);
                     if (!string.IsNullOrEmpty(newFolderId) && newFolderId != "FORBIDDEN_PARENT")
@@ -936,7 +937,7 @@ public class GoatDaemon
                         catch {}
 
                         int endPct = (int)(((double)processed / total) * 100);
-                        SyncStateManager.UpdateState(true, "Synced folder: " + task.Name, task.MapKey, endPct, processed, total, "📁 Folder: " + task.Name);
+                        SyncStateManager.UpdateState(true, "[CTC-DIR] Synced folder: " + task.Name, task.MapKey, endPct, processed, total, "[CTC-DIR] " + task.Name + " 📁", "CTC-DIR", "0 KB/s", 0, 0, 100, BuildQueuedItemsList(allTasks, taskIndex, 100));
                     }
                     else
                     {
@@ -953,12 +954,12 @@ public class GoatDaemon
 
                     if (oldParentId != currParentId)
                     {
-                        SyncStateManager.UpdateState(true, "Moving: " + task.Name, task.MapKey, currentPct, processed, total);
+                        SyncStateManager.UpdateState(true, "[CTC-MOVE] Moving: " + task.Name, task.MapKey, currentPct, processed, total, null, "CTC-MOVE", "0 KB/s", 0, 0, 0, BuildQueuedItemsList(allTasks, taskIndex, 0));
                         bool moved = _gdriveClient.MoveFile(task.ExistingFileId, oldParentId, currParentId);
                         if (moved)
                         {
                             int endPct = (int)(((double)processed / total) * 100);
-                            SyncStateManager.UpdateState(true, "Moved: " + task.Name, task.MapKey, endPct, processed, total, "📦 Moved: " + task.Name);
+                            SyncStateManager.UpdateState(true, "[CTC-MOVE] Moved: " + task.Name, task.MapKey, endPct, processed, total, "[CTC-MOVE] " + task.Name + " ➡️ " + task.MapKey + " 📦", "CTC-MOVE", "0 KB/s", 0, 0, 100, BuildQueuedItemsList(allTasks, taskIndex, 100));
                         }
                     }
 
@@ -973,13 +974,31 @@ public class GoatDaemon
 
                 case SyncActionType.UpdateFile:
                 {
-                    SyncStateManager.UpdateState(true, "Updating: " + task.Name, task.MapKey, currentPct, processed, total);
-                    bool ok = _gdriveClient.UpdateFile(task.ExistingFileId, task.LocalPath);
+                    GoogleDriveClient.TransferProgressCallback progCb = (sent, fileTotal, itemPct, speed) =>
+                    {
+                        SyncStateManager.UpdateState(
+                            true,
+                            string.Format("[PTC-EDIT] {0} ({1}% • {2})", task.Name, itemPct, speed),
+                            task.MapKey,
+                            currentPct,
+                            processed,
+                            total,
+                            null,
+                            "PTC-EDIT",
+                            speed,
+                            sent,
+                            fileTotal,
+                            itemPct,
+                            BuildQueuedItemsList(allTasks, taskIndex, itemPct)
+                        );
+                    };
+
+                    bool ok = _gdriveClient.UpdateFile(task.ExistingFileId, task.LocalPath, progCb);
                     if (ok)
                     {
                         _fileLastSync[task.MapKey] = task.LastWriteTimeUtc;
                         int endPct = (int)(((double)processed / total) * 100);
-                        SyncStateManager.UpdateState(true, "Updated: " + task.Name, task.MapKey, endPct, processed, total, "🔄 Updated: " + task.Name);
+                        SyncStateManager.UpdateState(true, "[PTC-EDIT] Updated: " + task.Name, task.MapKey, endPct, processed, total, "[PTC-EDIT] " + task.Name + " (" + FormatBytes(task.FileLength) + ") • 100% ✅", "PTC-EDIT", "0 KB/s", task.FileLength, task.FileLength, 100, BuildQueuedItemsList(allTasks, taskIndex, 100));
                     }
                     break;
                 }
@@ -987,9 +1006,28 @@ public class GoatDaemon
                 case SyncActionType.UploadFile:
                 {
                     string currParentId = _folderIdMap.ContainsKey(task.ParentMapKey) ? _folderIdMap[task.ParentMapKey] : task.FallbackParentId;
-                    SyncStateManager.UpdateState(true, "Uploading: " + task.Name, task.MapKey, currentPct, processed, total);
                     Log("[UPLOAD] " + task.MapKey + " (" + task.FileLength + " bytes) -> Parent: " + currParentId);
-                    string fileId = _gdriveClient.UploadFile(task.LocalPath, currParentId);
+
+                    GoogleDriveClient.TransferProgressCallback progCb = (sent, fileTotal, itemPct, speed) =>
+                    {
+                        SyncStateManager.UpdateState(
+                            true,
+                            string.Format("[PTC-UP] {0} ({1}% • {2})", task.Name, itemPct, speed),
+                            task.MapKey,
+                            currentPct,
+                            processed,
+                            total,
+                            null,
+                            "PTC-UP",
+                            speed,
+                            sent,
+                            fileTotal,
+                            itemPct,
+                            BuildQueuedItemsList(allTasks, taskIndex, itemPct)
+                        );
+                    };
+
+                    string fileId = _gdriveClient.UploadFile(task.LocalPath, currParentId, progCb);
                     if (!string.IsNullOrEmpty(fileId) && fileId != "FORBIDDEN_PARENT")
                     {
                         _fileIdMap[task.MapKey] = fileId;
@@ -1007,7 +1045,7 @@ public class GoatDaemon
                         }
 
                         int endPct = (int)(((double)processed / total) * 100);
-                        SyncStateManager.UpdateState(true, "Uploaded: " + task.Name, task.MapKey, endPct, processed, total, "⬆️ Uploaded: " + task.Name);
+                        SyncStateManager.UpdateState(true, "[PTC-UP] Uploaded: " + task.Name, task.MapKey, endPct, processed, total, "[PTC-UP] " + task.Name + " (" + FormatBytes(task.FileLength) + ") • 100% ✅", "PTC-UP", "0 KB/s", task.FileLength, task.FileLength, 100, BuildQueuedItemsList(allTasks, taskIndex, 100));
                         Log("[UPLOAD-DONE] " + task.MapKey + " -> FileId: " + fileId);
                     }
                     else
@@ -1020,7 +1058,7 @@ public class GoatDaemon
 
                 case SyncActionType.TrashFile:
                 {
-                    SyncStateManager.UpdateState(true, "Trashing: " + task.Name, task.MapKey, currentPct, processed, total);
+                    SyncStateManager.UpdateState(true, "[PTC-DEL] Trashing: " + task.Name, task.MapKey, currentPct, processed, total, null, "PTC-DEL", "0 KB/s", 0, 0, 0, BuildQueuedItemsList(allTasks, taskIndex, 0));
                     Console.WriteLine("\n[TRASH] Missing local file detected: " + task.MapKey);
                     Console.WriteLine("        Moving to Google Drive Trash (FileId: " + task.ExistingFileId + ")...");
                     bool ok = _gdriveClient.TrashItem(task.ExistingFileId);
@@ -1028,7 +1066,7 @@ public class GoatDaemon
                     {
                         Console.WriteLine("[SUCCESS] Moved to Google Drive Trash (Recycle Bin)!");
                         int endPct = (int)(((double)processed / total) * 100);
-                        SyncStateManager.UpdateState(true, "Trashed: " + task.Name, task.MapKey, endPct, processed, total, "🗑️ Trashed: " + task.Name);
+                        SyncStateManager.UpdateState(true, "[PTC-DEL] Trashed: " + task.Name, task.MapKey, endPct, processed, total, "[PTC-DEL] " + task.Name + " 🗑️ Cloud Trash", "PTC-DEL", "0 KB/s", 0, 0, 100, BuildQueuedItemsList(allTasks, taskIndex, 100));
                     }
                     else
                     {
@@ -1046,6 +1084,44 @@ public class GoatDaemon
             }
         }
         catch {}
+    }
+
+    private static List<string> BuildQueuedItemsList(List<SyncTask> tasks, int currentIndex, int currentItemPercent)
+    {
+        var list = new List<string>();
+        if (tasks == null) return list;
+        int start = Math.Max(0, currentIndex - 15);
+        int end = Math.Min(tasks.Count, currentIndex + 60);
+        for (int i = start; i < end; i++)
+        {
+            var t = tasks[i];
+            string op = GetOpCode(t.Type);
+            string status = (i < currentIndex) ? "Synced" : ((i == currentIndex) ? "Syncing" : "Queued");
+            int pct = (i < currentIndex) ? 100 : ((i == currentIndex) ? currentItemPercent : 0);
+            list.Add(string.Format("{0}|{1}|{2}|{3}|{4}", t.MapKey.Replace("\\", "/"), op, pct, status, t.FileLength));
+        }
+        return list;
+    }
+
+    private static string GetOpCode(SyncActionType type)
+    {
+        switch (type)
+        {
+            case SyncActionType.CreateFolder: return "CTC-DIR";
+            case SyncActionType.MoveFile: return "CTC-MOVE";
+            case SyncActionType.UpdateFile: return "PTC-EDIT";
+            case SyncActionType.UploadFile: return "PTC-UP";
+            case SyncActionType.TrashFile: return "PTC-DEL";
+            default: return "SYS-SYNC";
+        }
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes >= 1024 * 1024 * 1024) return string.Format("{0:0.0} GB", bytes / (1024.0 * 1024 * 1024));
+        if (bytes >= 1024 * 1024) return string.Format("{0:0.0} MB", bytes / (1024.0 * 1024));
+        if (bytes >= 1024) return string.Format("{0:0} KB", bytes / 1024.0);
+        return bytes + " B";
     }
 
     private static void CollectSafeDeletionTasks(List<SyncTask> tasks)

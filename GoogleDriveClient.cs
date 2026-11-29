@@ -100,7 +100,56 @@ public class GoogleDriveClient
         return _accessToken;
     }
 
-    public byte[] DownloadFile(string fileId)
+    public delegate void TransferProgressCallback(long sent, long total, int percent, string speed);
+
+    private static long _bytesWindow = 0;
+    private static DateTime _lastSpeedCheck = DateTime.UtcNow;
+    private static string _currentSpeedText = "0 KB/s";
+    private static readonly object _speedLock = new object();
+
+    public static void RecordBytesTransferred(long count)
+    {
+        lock (_speedLock)
+        {
+            _bytesWindow += count;
+            var now = DateTime.UtcNow;
+            double elapsed = (now - _lastSpeedCheck).TotalSeconds;
+            if (elapsed >= 0.4)
+            {
+                double bytesPerSec = _bytesWindow / elapsed;
+                if (bytesPerSec >= 1024 * 1024)
+                {
+                    _currentSpeedText = string.Format("{0:0.0} MB/s", bytesPerSec / (1024.0 * 1024.0));
+                }
+                else if (bytesPerSec >= 1024)
+                {
+                    _currentSpeedText = string.Format("{0:0} KB/s", bytesPerSec / 1024.0);
+                }
+                else
+                {
+                    _currentSpeedText = string.Format("{0:0} B/s", bytesPerSec);
+                }
+                _bytesWindow = 0;
+                _lastSpeedCheck = now;
+            }
+        }
+    }
+
+    public static string GetCurrentSpeedString()
+    {
+        lock (_speedLock)
+        {
+            if ((DateTime.UtcNow - _lastSpeedCheck).TotalSeconds > 2.0)
+            {
+                _currentSpeedText = "0 KB/s";
+                _bytesWindow = 0;
+                _lastSpeedCheck = DateTime.UtcNow;
+            }
+            return _currentSpeedText;
+        }
+    }
+
+    public byte[] DownloadFile(string fileId, TransferProgressCallback onProgress = null)
     {
         try
         {
@@ -115,9 +164,24 @@ public class GoogleDriveClient
             try
             {
                 using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var stream = resp.GetResponseStream())
                 using (var ms = new MemoryStream())
                 {
-                    resp.GetResponseStream().CopyTo(ms);
+                    long totalLen = resp.ContentLength;
+                    byte[] buffer = new byte[65536];
+                    int read;
+                    long totalRead = 0;
+                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        ms.Write(buffer, 0, read);
+                        totalRead += read;
+                        RecordBytesTransferred(read);
+                        if (onProgress != null && totalLen > 0)
+                        {
+                            int pct = (int)((totalRead * 100) / totalLen);
+                            onProgress(totalRead, totalLen, pct, GetCurrentSpeedString());
+                        }
+                    }
                     return ms.ToArray();
                 }
             }
@@ -199,7 +263,7 @@ public class GoogleDriveClient
         }
     }
 
-    public string UploadFile(string filePath, string parentId = "root")
+    public string UploadFile(string filePath, string parentId = "root", TransferProgressCallback onProgress = null)
     {
         try
         {
@@ -210,13 +274,14 @@ public class GoogleDriveClient
             string existingFileId = FindFile(fileName, parent);
             if (!string.IsNullOrEmpty(existingFileId))
             {
-                bool updated = UpdateFile(existingFileId, filePath);
+                bool updated = UpdateFile(existingFileId, filePath, onProgress);
                 return updated ? existingFileId : "";
             }
 
             string token = GetValidToken();
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
-            byte[] fileData = File.ReadAllBytes(filePath);
+            var fi = new FileInfo(filePath);
+            long fileLength = fi.Length;
 
             var initReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable");
             initReq.Timeout = 20000;
@@ -243,10 +308,24 @@ public class GoogleDriveClient
             putReq.Timeout = 60000;
             putReq.ReadWriteTimeout = 60000;
             putReq.Method = "PUT";
-            putReq.ContentLength = fileData.Length;
+            putReq.ContentLength = fileLength;
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (var s = putReq.GetRequestStream())
             {
-                s.Write(fileData, 0, fileData.Length);
+                byte[] buffer = new byte[65536];
+                int bytesRead;
+                long totalSent = 0;
+                while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    s.Write(buffer, 0, bytesRead);
+                    totalSent += bytesRead;
+                    RecordBytesTransferred(bytesRead);
+                    if (onProgress != null && fileLength > 0)
+                    {
+                        int pct = (int)((totalSent * 100) / fileLength);
+                        onProgress(totalSent, fileLength, pct, GetCurrentSpeedString());
+                    }
+                }
             }
 
             using (var resp = (HttpWebResponse)putReq.GetResponse())
@@ -271,13 +350,14 @@ public class GoogleDriveClient
         }
     }
 
-    public bool UpdateFile(string fileId, string filePath)
+    public bool UpdateFile(string fileId, string filePath, TransferProgressCallback onProgress = null)
     {
         try
         {
             string token = GetValidToken();
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // Tls12
-            byte[] fileData = File.ReadAllBytes(filePath);
+            var fi = new FileInfo(filePath);
+            long fileLength = fi.Length;
 
             var initReq = (HttpWebRequest)WebRequest.Create("https://www.googleapis.com/upload/drive/v3/files/" + fileId + "?uploadType=resumable");
             initReq.Timeout = 20000;
@@ -299,10 +379,24 @@ public class GoogleDriveClient
             putReq.Timeout = 60000;
             putReq.ReadWriteTimeout = 60000;
             putReq.Method = "PUT";
-            putReq.ContentLength = fileData.Length;
+            putReq.ContentLength = fileLength;
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (var s = putReq.GetRequestStream())
             {
-                s.Write(fileData, 0, fileData.Length);
+                byte[] buffer = new byte[65536];
+                int bytesRead;
+                long totalSent = 0;
+                while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    s.Write(buffer, 0, bytesRead);
+                    totalSent += bytesRead;
+                    RecordBytesTransferred(bytesRead);
+                    if (onProgress != null && fileLength > 0)
+                    {
+                        int pct = (int)((totalSent * 100) / fileLength);
+                        onProgress(totalSent, fileLength, pct, GetCurrentSpeedString());
+                    }
+                }
             }
 
             using (var resp = (HttpWebResponse)putReq.GetResponse())
@@ -664,13 +758,21 @@ public static class CloudBackupManifestManager
 
 public class SyncStateSnapshot
 {
-    public bool IsSyncing;
+    public string BuildVersion = "v2.5.0-PROD";
+    public string BuildTimestamp = "2026-11-29 19:00 IST";
+    public bool IsSyncing = false;
+    public string TransferSpeedText = "0 KB/s";
+    public string CurrentOpCode = "SYS-IDLE";
     public string CurrentOperationText = "All files up to date";
     public string CurrentItem = "";
+    public long ItemBytesTransferred = 0;
+    public long ItemTotalBytes = 0;
+    public int ItemProgressPercent = 0;
     public int ProgressPercent = 100;
     public int ProcessedCount = 0;
     public int TotalCount = 0;
     public List<string> RecentActivities = new List<string>();
+    public List<string> QueuedItems = new List<string>();
     public string LastUpdated = "";
 }
 
@@ -679,7 +781,20 @@ public static class SyncStateManager
     private static readonly object _lock = new object();
     private static string _stateFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "sync_state.json");
 
-    public static void UpdateState(bool isSyncing, string currentOp, string currentItem, int percent, int processed, int total, string newActivity = null)
+    public static void UpdateState(
+        bool isSyncing, 
+        string currentOp, 
+        string currentItem, 
+        int percent, 
+        int processed, 
+        int total, 
+        string newActivity = null,
+        string opCode = null,
+        string speed = null,
+        long itemTransferred = 0,
+        long itemTotal = 0,
+        int itemPercent = 0,
+        List<string> queuedItems = null)
     {
         try
         {
@@ -693,11 +808,17 @@ public static class SyncStateManager
                 snapshot.ProcessedCount = processed;
                 snapshot.TotalCount = total;
                 snapshot.LastUpdated = DateTime.UtcNow.ToString("HH:mm:ss 'UTC'");
+                if (!string.IsNullOrEmpty(opCode)) snapshot.CurrentOpCode = opCode;
+                snapshot.TransferSpeedText = !string.IsNullOrEmpty(speed) ? speed : (isSyncing ? GoogleDriveClient.GetCurrentSpeedString() : "0 KB/s");
+                snapshot.ItemBytesTransferred = itemTransferred;
+                snapshot.ItemTotalBytes = itemTotal;
+                snapshot.ItemProgressPercent = itemPercent;
+                if (queuedItems != null) snapshot.QueuedItems = queuedItems;
 
                 if (!string.IsNullOrEmpty(newActivity))
                 {
                     snapshot.RecentActivities.Insert(0, newActivity);
-                    if (snapshot.RecentActivities.Count > 8)
+                    if (snapshot.RecentActivities.Count > 10)
                     {
                         snapshot.RecentActivities.RemoveAt(snapshot.RecentActivities.Count - 1);
                     }
@@ -705,18 +826,35 @@ public static class SyncStateManager
 
                 var sb = new StringBuilder();
                 sb.AppendLine("{");
+                sb.AppendFormat("  \"buildVersion\": \"{0}\",\n", EscapeJson(snapshot.BuildVersion));
+                sb.AppendFormat("  \"buildTimestamp\": \"{0}\",\n", EscapeJson(snapshot.BuildTimestamp));
                 sb.AppendFormat("  \"isSyncing\": {0},\n", snapshot.IsSyncing ? "true" : "false");
+                sb.AppendFormat("  \"transferSpeedText\": \"{0}\",\n", EscapeJson(snapshot.TransferSpeedText));
+                sb.AppendFormat("  \"currentOpCode\": \"{0}\",\n", EscapeJson(snapshot.CurrentOpCode));
                 sb.AppendFormat("  \"currentOperationText\": \"{0}\",\n", EscapeJson(snapshot.CurrentOperationText));
                 sb.AppendFormat("  \"currentItem\": \"{0}\",\n", EscapeJson(snapshot.CurrentItem));
+                sb.AppendFormat("  \"itemBytesTransferred\": {0},\n", snapshot.ItemBytesTransferred);
+                sb.AppendFormat("  \"itemTotalBytes\": {0},\n", snapshot.ItemTotalBytes);
+                sb.AppendFormat("  \"itemProgressPercent\": {0},\n", snapshot.ItemProgressPercent);
                 sb.AppendFormat("  \"progressPercent\": {0},\n", snapshot.ProgressPercent);
                 sb.AppendFormat("  \"processedCount\": {0},\n", snapshot.ProcessedCount);
                 sb.AppendFormat("  \"totalCount\": {0},\n", snapshot.TotalCount);
                 sb.AppendFormat("  \"lastUpdated\": \"{0}\",\n", EscapeJson(snapshot.LastUpdated));
+                
                 sb.AppendLine("  \"recentActivities\": [");
                 for (int i = 0; i < snapshot.RecentActivities.Count; i++)
                 {
                     sb.AppendFormat("    \"{0}\"", EscapeJson(snapshot.RecentActivities[i]));
                     if (i < snapshot.RecentActivities.Count - 1) sb.Append(",");
+                    sb.AppendLine();
+                }
+                sb.AppendLine("  ],");
+
+                sb.AppendLine("  \"queuedItems\": [");
+                for (int i = 0; i < snapshot.QueuedItems.Count; i++)
+                {
+                    sb.AppendFormat("    \"{0}\"", EscapeJson(snapshot.QueuedItems[i]));
+                    if (i < snapshot.QueuedItems.Count - 1) sb.Append(",");
                     sb.AppendLine();
                 }
                 sb.AppendLine("  ]");
@@ -753,6 +891,14 @@ public static class SyncStateManager
             {
                 string json = File.ReadAllText(_stateFile, Encoding.UTF8);
                 snap.IsSyncing = json.Contains("\"isSyncing\": true");
+                string bVer = GoogleDriveClient.ExtractJsonValue(json, "buildVersion");
+                if (!string.IsNullOrEmpty(bVer)) snap.BuildVersion = bVer;
+                string bTime = GoogleDriveClient.ExtractJsonValue(json, "buildTimestamp");
+                if (!string.IsNullOrEmpty(bTime)) snap.BuildTimestamp = bTime;
+                string spd = GoogleDriveClient.ExtractJsonValue(json, "transferSpeedText");
+                if (!string.IsNullOrEmpty(spd)) snap.TransferSpeedText = spd;
+                string opc = GoogleDriveClient.ExtractJsonValue(json, "currentOpCode");
+                if (!string.IsNullOrEmpty(opc)) snap.CurrentOpCode = opc;
                 snap.CurrentOperationText = GoogleDriveClient.ExtractJsonValue(json, "currentOperationText");
                 snap.CurrentItem = GoogleDriveClient.ExtractJsonValue(json, "currentItem");
                 snap.LastUpdated = GoogleDriveClient.ExtractJsonValue(json, "lastUpdated");
@@ -766,6 +912,15 @@ public static class SyncStateManager
                 var mTot = Regex.Match(json, "\"totalCount\"\\s*:\\s*(\\d+)");
                 if (mTot.Success) { int val; if (int.TryParse(mTot.Groups[1].Value, out val)) snap.TotalCount = val; }
 
+                var mItemTrans = Regex.Match(json, "\"itemBytesTransferred\"\\s*:\\s*(\\d+)");
+                if (mItemTrans.Success) { long val; if (long.TryParse(mItemTrans.Groups[1].Value, out val)) snap.ItemBytesTransferred = val; }
+
+                var mItemTot = Regex.Match(json, "\"itemTotalBytes\"\\s*:\\s*(\\d+)");
+                if (mItemTot.Success) { long val; if (long.TryParse(mItemTot.Groups[1].Value, out val)) snap.ItemTotalBytes = val; }
+
+                var mItemPct = Regex.Match(json, "\"itemProgressPercent\"\\s*:\\s*(\\d+)");
+                if (mItemPct.Success) { int val; if (int.TryParse(mItemPct.Groups[1].Value, out val)) snap.ItemProgressPercent = val; }
+
                 var actBlock = Regex.Match(json, "\"recentActivities\"\\s*:\\s*\\[([^\\]]*)\\]");
                 if (actBlock.Success)
                 {
@@ -773,6 +928,16 @@ public static class SyncStateManager
                     foreach (Match m in items)
                     {
                         snap.RecentActivities.Add(m.Groups[1].Value.Replace("\\\"", "\""));
+                    }
+                }
+
+                var qBlock = Regex.Match(json, "\"queuedItems\"\\s*:\\s*\\[([^\\]]*)\\]");
+                if (qBlock.Success)
+                {
+                    var qItems = Regex.Matches(qBlock.Groups[1].Value, "\"([^\"]+)\"");
+                    foreach (Match m in qItems)
+                    {
+                        snap.QueuedItems.Add(m.Groups[1].Value.Replace("\\\"", "\""));
                     }
                 }
             }

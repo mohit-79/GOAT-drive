@@ -67,12 +67,14 @@ public class GoatTray : Form
     private Label _lblQuota;
     private ProgressBar _quotaBar;
     private Label _lblTitle;
+    private Label _lblBuildVersion;
     private Label _lblStatus;
     private Panel _headerPanel;
     private Panel _syncCard;
     private Label _lblSyncDetail;
+    private Label _lblSpeed;
     private ProgressBar _pbSyncProgress;
-    private ListBox _lstSyncActivities;
+    private TreeView _tvQueueTree;
     private int _tickCount = 0;
 
     // Easter Egg State
@@ -126,7 +128,7 @@ public class GoatTray : Form
         this.FormBorderStyle = FormBorderStyle.None;
         this.StartPosition = FormStartPosition.Manual;
         this.ShowInTaskbar = false;
-        this.Size = new Size(360, 620);
+        this.Size = new Size(420, 715);
         this.BackColor = Color.FromArgb(32, 33, 36);
         this.ForeColor = Color.White;
         this.TopMost = true;
@@ -201,7 +203,7 @@ public class GoatTray : Form
         _headerPanel = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 65,
+            Height = 68,
             BackColor = Color.FromArgb(24, 25, 27)
         };
 
@@ -214,6 +216,16 @@ public class GoatTray : Form
             Location = new Point(16, 10),
             Cursor = Cursors.Hand
         };
+
+        _lblBuildVersion = new Label
+        {
+            Text = "v2.5.0-PROD • 2026-11-29 19:00 IST",
+            Font = new Font("Segoe UI", 7.5f, FontStyle.Regular),
+            ForeColor = Color.FromArgb(145, 150, 155),
+            AutoSize = true,
+            Location = new Point(185, 14)
+        };
+
         // Easter Egg 1: Screaming Goat Bleat on triple-clicking logo
         _lblTitle.Click += (s, e) =>
         {
@@ -262,6 +274,7 @@ public class GoatTray : Form
         };
 
         _headerPanel.Controls.Add(_lblTitle);
+        _headerPanel.Controls.Add(_lblBuildVersion);
         _headerPanel.Controls.Add(_lblStatus);
         this.Controls.Add(_headerPanel);
 
@@ -269,7 +282,7 @@ public class GoatTray : Form
         var accountCard = new Panel
         {
             Location = new Point(15, 78),
-            Size = new Size(330, 70),
+            Size = new Size(390, 68),
             BackColor = Color.FromArgb(45, 47, 50)
         };
 
@@ -298,8 +311,8 @@ public class GoatTray : Form
         // 3. Storage Quota Card
         var quotaCard = new Panel
         {
-            Location = new Point(15, 158),
-            Size = new Size(330, 88),
+            Location = new Point(15, 154),
+            Size = new Size(390, 84),
             BackColor = Color.FromArgb(45, 47, 50)
         };
 
@@ -312,7 +325,6 @@ public class GoatTray : Form
             Location = new Point(12, 10),
             Cursor = Cursors.Hand
         };
-        // Easter Egg 6: 5 clicks on Quota Header launches ASCII Goat Jumper Game!
         lblQuotaHeader.Click += (s, e) =>
         {
             _quotaHeaderClicks++;
@@ -328,20 +340,19 @@ public class GoatTray : Form
 
         _lblQuota = new Label
         {
-            Text = "22.7 GB of 400 GB used (5.7%)",
+            Text = "22.75 GB of 400.0 GB used (5.7%)",
             Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
             ForeColor = Color.FromArgb(220, 225, 230),
             AutoSize = true,
             Location = new Point(12, 32),
             Cursor = Cursors.Hand
         };
-        // Easter Egg 5: Ctrl + Click on Quota toggles Infinite Cosmic Storage flex
         _lblQuota.Click += (s, e) => ToggleInfiniteStorage();
 
         _quotaBar = new ProgressBar
         {
             Location = new Point(12, 56),
-            Size = new Size(306, 16),
+            Size = new Size(366, 16),
             Value = 6,
             Maximum = 100,
             Cursor = Cursors.Hand
@@ -353,21 +364,31 @@ public class GoatTray : Form
         quotaCard.Controls.Add(_quotaBar);
         this.Controls.Add(quotaCard);
 
-        // 3.5 Live Sync Activity Card
+        // 3.5 Live Sync Activity Card (Expandable Hierarchy & Speed)
         _syncCard = new Panel
         {
-            Location = new Point(15, 252),
-            Size = new Size(330, 130),
+            Location = new Point(15, 246),
+            Size = new Size(390, 246),
             BackColor = Color.FromArgb(45, 47, 50)
         };
 
         var lblSyncHeader = new Label
         {
-            Text = "⚡ Live Sync Queue & Activity",
+            Text = "⚡ Live Sync Queue & Hierarchy",
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
             ForeColor = Color.FromArgb(200, 205, 210),
             AutoSize = true,
             Location = new Point(12, 8)
+        };
+
+        _lblSpeed = new Label
+        {
+            Text = "0 KB/s",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(26, 115, 232),
+            Size = new Size(130, 18),
+            TextAlign = ContentAlignment.TopRight,
+            Location = new Point(248, 8)
         };
 
         _lblSyncDetail = new Label
@@ -382,32 +403,35 @@ public class GoatTray : Form
         _pbSyncProgress = new ProgressBar
         {
             Location = new Point(12, 50),
-            Size = new Size(306, 8),
+            Size = new Size(366, 8),
             Style = ProgressBarStyle.Continuous,
             Maximum = 100,
             Value = 0,
             Visible = false
         };
 
-        _lstSyncActivities = new ListBox
+        _tvQueueTree = new TreeView
         {
             Location = new Point(12, 64),
-            Size = new Size(306, 56),
+            Size = new Size(366, 170),
             BackColor = Color.FromArgb(32, 33, 36),
-            ForeColor = Color.FromArgb(200, 205, 210),
+            ForeColor = Color.FromArgb(220, 225, 230),
             BorderStyle = BorderStyle.None,
-            Font = new Font("Segoe UI", 8f, FontStyle.Regular),
-            IntegralHeight = false
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+            ShowLines = true,
+            ShowPlusMinus = true,
+            ShowRootLines = true
         };
 
         _syncCard.Controls.Add(lblSyncHeader);
+        _syncCard.Controls.Add(_lblSpeed);
         _syncCard.Controls.Add(_lblSyncDetail);
         _syncCard.Controls.Add(_pbSyncProgress);
-        _syncCard.Controls.Add(_lstSyncActivities);
+        _syncCard.Controls.Add(_tvQueueTree);
         this.Controls.Add(_syncCard);
 
         // 4. Quick Actions (Folder / Web)
-        var btnOpenFolder = CreateButton("📁 Open Folder", new Point(15, 390), new Size(160, 36), Color.FromArgb(55, 58, 62));
+        var btnOpenFolder = CreateButton("📁 Open Folder", new Point(15, 500), new Size(190, 36), Color.FromArgb(55, 58, 62));
         btnOpenFolder.Click += (s, e) =>
         {
             HideFlyout();
@@ -415,7 +439,7 @@ public class GoatTray : Form
         };
         this.Controls.Add(btnOpenFolder);
 
-        var btnOpenWeb = CreateButton("🌐 Web View", new Point(185, 390), new Size(160, 36), Color.FromArgb(55, 58, 62));
+        var btnOpenWeb = CreateButton("🌐 Web View", new Point(215, 500), new Size(190, 36), Color.FromArgb(55, 58, 62));
         btnOpenWeb.Click += (s, e) =>
         {
             HideFlyout();
@@ -424,7 +448,7 @@ public class GoatTray : Form
         this.Controls.Add(btnOpenWeb);
 
         // 5. Choose Folders to Sync (Auto-Backup)
-        var btnChooseFolders = CreateButton("⚙️ Choose Folders to Sync...", new Point(15, 432), new Size(330, 36), Color.FromArgb(26, 115, 232));
+        var btnChooseFolders = CreateButton("⚙️ Choose Folders to Sync...", new Point(15, 542), new Size(390, 36), Color.FromArgb(26, 115, 232));
         btnChooseFolders.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         btnChooseFolders.Click += (s, e) =>
         {
@@ -434,7 +458,7 @@ public class GoatTray : Form
         this.Controls.Add(btnChooseFolders);
 
         // 6. Restore Backed-Up Folders from Cloud
-        var btnRestore = CreateButton("📥 Restore Folders from Cloud...", new Point(15, 474), new Size(330, 36), Color.FromArgb(46, 125, 50));
+        var btnRestore = CreateButton("📥 Restore Folders from Cloud...", new Point(15, 584), new Size(390, 36), Color.FromArgb(46, 125, 50));
         btnRestore.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         btnRestore.Click += (s, e) =>
         {
@@ -449,8 +473,8 @@ public class GoatTray : Form
             Text = "🚀 Start Goat Drive automatically on Windows sign-in",
             Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
             ForeColor = Color.FromArgb(220, 225, 230),
-            Location = new Point(18, 518),
-            Size = new Size(325, 24),
+            Location = new Point(18, 626),
+            Size = new Size(385, 24),
             Checked = AutoStartHelper.IsEnabled(),
             Cursor = Cursors.Hand
         };
@@ -465,11 +489,11 @@ public class GoatTray : Form
         this.Controls.Add(_chkAutoStart);
 
         // 8. Refresh & Close Buttons
-        var btnRefresh = CreateButton("🔄 Refresh Quota", new Point(15, 550), new Size(160, 36), Color.FromArgb(42, 45, 48));
+        var btnRefresh = CreateButton("🔄 Refresh Quota", new Point(15, 656), new Size(190, 36), Color.FromArgb(42, 45, 48));
         btnRefresh.Click += (s, e) => LoadAccountInfoAsync();
         this.Controls.Add(btnRefresh);
 
-        var btnClose = CreateButton("Close", new Point(185, 550), new Size(160, 36), Color.FromArgb(42, 45, 48));
+        var btnClose = CreateButton("Close", new Point(215, 656), new Size(190, 36), Color.FromArgb(42, 45, 48));
         btnClose.Click += (s, e) => HideFlyout();
         this.Controls.Add(btnClose);
 
@@ -596,14 +620,16 @@ public class GoatTray : Form
             var state = SyncStateManager.LoadState();
             MethodInvoker inv = delegate
             {
+                if (!string.IsNullOrEmpty(state.BuildVersion))
+                {
+                    _lblBuildVersion.Text = string.Format("{0} • {1}", state.BuildVersion, state.BuildTimestamp);
+                }
+
+                _lblSpeed.Text = !string.IsNullOrEmpty(state.TransferSpeedText) ? state.TransferSpeedText : "0 KB/s";
+
                 if (state.IsSyncing)
                 {
                     string op = !string.IsNullOrEmpty(state.CurrentOperationText) ? state.CurrentOperationText : "Syncing changes...";
-                    if (op.Length > 28)
-                    {
-                        op = op.Substring(0, 25) + "...";
-                    }
-
                     if (state.TotalCount > 0)
                     {
                         _lblSyncDetail.Text = string.Format("⚡ {0} ({1}/{2} • {3}%)", op, state.ProcessedCount, state.TotalCount, state.ProgressPercent);
@@ -621,39 +647,117 @@ public class GoatTray : Form
                     _lblSyncDetail.Text = "● All files up to date";
                     _lblSyncDetail.ForeColor = Color.FromArgb(52, 168, 83);
                     _pbSyncProgress.Visible = false;
+                    _lblSpeed.Text = "0 KB/s";
                 }
 
-                if (state.RecentActivities != null && state.RecentActivities.Count > 0)
+                PopulateQueueTree(state.QueuedItems, state.CurrentItem, state.RecentActivities);
+            };
+            if (this.InvokeRequired) this.BeginInvoke(inv); else inv();
+        }
+        catch {}
+    }
+
+    private void PopulateQueueTree(List<string> queuedItems, string currentItem, List<string> recentActs)
+    {
+        try
+        {
+            if ((queuedItems == null || queuedItems.Count == 0) && (recentActs == null || recentActs.Count == 0))
+            {
+                if (_tvQueueTree.Nodes.Count > 0 && _tvQueueTree.Nodes[0].Name == "idle") return;
+                _tvQueueTree.BeginUpdate();
+                _tvQueueTree.Nodes.Clear();
+                var idleNode = _tvQueueTree.Nodes.Add("idle", "● All files up to date");
+                idleNode.ForeColor = Color.FromArgb(52, 168, 83);
+                _tvQueueTree.EndUpdate();
+                return;
+            }
+
+            _tvQueueTree.BeginUpdate();
+
+            if (_tvQueueTree.Nodes.Count > 0 && _tvQueueTree.Nodes[0].Name == "idle")
+            {
+                _tvQueueTree.Nodes.Clear();
+            }
+
+            if (queuedItems != null && queuedItems.Count > 0)
+            {
+                foreach (string raw in queuedItems)
                 {
-                    bool changed = _lstSyncActivities.Items.Count != state.RecentActivities.Count;
-                    if (!changed)
+                    // raw: "PATH|OPCODE|PERCENT|STATUS|SIZE"
+                    string[] parts = raw.Split('|');
+                    if (parts.Length < 4) continue;
+                    string relPath = parts[0].Replace("\\", "/");
+                    string op = parts[1];
+                    int pct = 0; int.TryParse(parts[2], out pct);
+                    string status = parts[3];
+                    long size = 0; if (parts.Length >= 5) long.TryParse(parts[4], out size);
+
+                    string[] segments = relPath.Split('/');
+                    TreeNodeCollection currentNodes = _tvQueueTree.Nodes;
+
+                    for (int s = 0; s < segments.Length; s++)
                     {
-                        for (int i = 0; i < state.RecentActivities.Count; i++)
+                        string seg = segments[s];
+                        bool isFile = (s == segments.Length - 1);
+                        string key = string.Join("/", segments, 0, s + 1);
+
+                        TreeNode[] matches = currentNodes.Find(key, false);
+                        TreeNode node = matches.Length > 0 ? matches[0] : null;
+
+                        if (node == null)
                         {
-                            if ((string)_lstSyncActivities.Items[i] != state.RecentActivities[i])
+                            if (isFile)
                             {
-                                changed = true;
-                                break;
+                                string icon = (status == "Synced") ? "✅" : ((status == "Syncing") ? "⚡" : "⏳");
+                                string text = string.Format("{0} [{1}] {2} ({3}%)", icon, op, seg, pct);
+                                node = currentNodes.Add(key, text);
+                                node.ForeColor = (status == "Synced") ? Color.FromArgb(52, 168, 83) : ((status == "Syncing") ? Color.FromArgb(66, 133, 244) : Color.FromArgb(200, 205, 210));
+                            }
+                            else
+                            {
+                                node = currentNodes.Add(key, "📁 " + seg);
+                                node.ForeColor = Color.FromArgb(235, 235, 240);
+                            }
+                        }
+                        else
+                        {
+                            if (isFile)
+                            {
+                                string icon = (status == "Synced") ? "✅" : ((status == "Syncing") ? "⚡" : "⏳");
+                                node.Text = string.Format("{0} [{1}] {2} ({3}%)", icon, op, seg, pct);
+                                node.ForeColor = (status == "Synced") ? Color.FromArgb(52, 168, 83) : ((status == "Syncing") ? Color.FromArgb(66, 133, 244) : Color.FromArgb(200, 205, 210));
+                            }
+                        }
+
+                        if (!isFile)
+                        {
+                            currentNodes = node.Nodes;
+                            if (status == "Syncing" || s == 0)
+                            {
+                                node.Expand();
                             }
                         }
                     }
-                    if (changed)
-                    {
-                        _lstSyncActivities.BeginUpdate();
-                        _lstSyncActivities.Items.Clear();
-                        foreach (var act in state.RecentActivities)
-                        {
-                            _lstSyncActivities.Items.Add(act);
-                        }
-                        if (_lstSyncActivities.Items.Count > 0)
-                        {
-                            _lstSyncActivities.TopIndex = _lstSyncActivities.Items.Count - 1;
-                        }
-                        _lstSyncActivities.EndUpdate();
-                    }
                 }
-            };
-            if (this.InvokeRequired) this.BeginInvoke(inv); else inv();
+            }
+            else if (recentActs != null && recentActs.Count > 0)
+            {
+                var histNode = _tvQueueTree.Nodes["history"];
+                if (histNode == null)
+                {
+                    histNode = _tvQueueTree.Nodes.Add("history", "📜 Recent Synced Items");
+                    histNode.ForeColor = Color.FromArgb(180, 185, 190);
+                }
+                histNode.Nodes.Clear();
+                foreach (var act in recentActs)
+                {
+                    var n = histNode.Nodes.Add(act);
+                    n.ForeColor = Color.FromArgb(210, 215, 220);
+                }
+                histNode.Expand();
+            }
+
+            _tvQueueTree.EndUpdate();
         }
         catch {}
     }
